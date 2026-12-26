@@ -1,4 +1,4 @@
-# 🧪 MALDI PeakHunter v1.1
+# 🧪 MALDI PeakHunter v1.2
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?style=for-the-badge&logo=python&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey?style=for-the-badge)
@@ -10,19 +10,34 @@ It bridges the gap between raw `m/z` data and chemical identification, offering 
 
 ---
 
-## 🆕 What's new in v1.1
+## 🆕 What's new in v1.2
 
-* **Adduct masses corrected.** `[M+Na]+`, `[M+K]+` and `[M+NH4]+` did not subtract the lost electron, an error of about 1.4 ppm at m/z 400.
-* **Better ranking.** Up to 1,000 PubChem compounds are ranked by mass error, instead of the first 40. The status bar says when there were more.
-* **Local library works.** A new **Add to Local DB** button lets you save compounds, and local results now show the ppm error.
-* A search with no matches now clears the previous results.
-* The program file is now `maldi_peakhunter.py`, with a `requirements.txt` and tests.
+**New**
+
+* **Annotate All Peaks.** Search the whole peak list against your library in one step, with several adducts.
+* **Negative mode.** `[M-H]-`, `[M+Cl]-` and five more adducts, for the library and for PubChem. Positive mode gains five more.
+* **Isotope check.** The M+1 to M+3 peaks are compared with the pattern expected from the formula.
+* **Library manager.** Browse, search, add, edit, delete, import and export compounds.
+* **Import** from CSV, TSV and SDF files, including the LIPID MAPS download.
+* **Load Peak List** opens a CSV or text file.
+* Compounds with the same formula share one row, because mass cannot tell them apart.
+
+**Fixed**
+
+* A PubChem error, such as a busy server, was shown as "No matches found". It is now reported as an error.
+* PubChem is asked only for compound IDs in the first step, not for complete records.
+* The ppm error now has a sign and is calculated on the m/z.
+* The status bar was hidden behind the main panels.
+* A formula that cannot be read is refused when you save a compound.
+
+Your existing library is upgraded when you first open it. A copy is kept as `my_ms_library_backup_before_v1.2.db`.
 
 ## 🗂 Version history
 
 | Version | File | Changes |
 | --- | --- | --- |
-| v1.1 | `maldi_peakhunter.py` | Fixes listed above |
+| v1.2 | `maldi_peakhunter.py` | Listed above |
+| v1.1 | [`older_versions/maldi_peakhunter_v1.1.py`](older_versions/maldi_peakhunter_v1.1.py) | Corrected the `[M+Na]+`, `[M+K]+` and `[M+NH4]+` masses (about 1.4 ppm at m/z 400), ranked up to 1,000 PubChem compounds instead of 40, added **Add to Local DB** |
 | v1.0 | [`older_versions/maldi_peakhunter_v1.0.py`](older_versions/maldi_peakhunter_v1.0.py) | First version (was `Code v1`) |
 
 ## 🚀 Getting started
@@ -32,13 +47,40 @@ pip install -r requirements.txt
 python maldi_peakhunter.py
 ```
 
-Paste a peak list as `m/z, intensity`, click **Generate Plot**, then click a peak to search PubChem.
+Keep the `peakhunter_*.py` files in the same folder. On Linux you may also need `python3-tk`.
 
-Many compounds share the same mass, so a match on mass alone does not identify a compound.
+**Annotate a peak list**
+
+1. Click **Manage Library**, then **Import**, and choose a compound list.
+2. Paste a peak list as `m/z, intensity`, or click **Load Peak List**.
+3. Set the tolerance, click **Annotate All Peaks**, and choose the ion mode and adducts.
+
+**Search PubChem:** click **Generate Plot**, then click a peak.
+
+### Compound lists you can import
+
+* **LIPID MAPS:** download the SDF from [LIPID MAPS](https://www.lipidmaps.org/databases/lmsd/download) (CC BY 4.0) and import the zip as it is.
+* **Your own CSV or TSV:** the first row names the columns. `name` is required, with a `formula`, `mass` or `precursor_mz`. `class`, `adduct`, `id` and `short name` are optional.
+
+Records that cannot be read are skipped and counted, and compounds already in the library are not added twice.
+
+### Reading the results
+
+* **Isotopes (%)** is the agreement with the expected pattern. A missing isotope peak counts fully against a formula, and one that is too strong counts half, because another compound may overlap it. It is empty when the peaks are too weak to judge. Turn it off for deisotoped lists.
+* **Score** runs from 0 to 100 and orders the candidates by mass error and isotopes. It is not a probability.
+* **Other adducts** lists further adducts of the same formula found in the spectrum, which supports the match.
+
+Mass and isotopes suggest a formula. They do not identify a compound, so confirm important results with MS/MS or a standard.
 
 ---
 
 ## 📸 Screenshots
+
+**Annotate All Peaks in v1.2, on simulated data**
+
+![Annotated peak list](docs/annotate_all_peaks.png)
+
+The pictures below show v1.0.
 
 | **Main Interface** | **Structure View** |
 |:---:|:---:|
@@ -72,12 +114,12 @@ Many compounds share the same mass, so a match on mass alone does not identify a
 1.  **PubChem API Integration:** Real-time searching of the NCBI PubChem database.
     * Fetches Monoisotopic Mass, Name, Formula, and 2D Structure.
     * **Smart Filtering:** Filter results by class (Lipids, Peptides, Metabolites, Drugs, etc.).
-    * **Adduct Handling:** Automatically calculates neutral mass based on selected adducts (e.g., `[M+H]+`, `[M+Na]+`, `[M+K]+`).
+    * **Adduct Handling:** Automatically calculates neutral mass for 17 adducts in positive and negative mode.
 2.  **Local Library (SQLite):**
-    * Build your own proprietary database.
-    * Add the current spectrum with **Add to Local DB**. The most intense peak is stored as the precursor.
-    * Search by precursor m/z with **Search Local DB**.
-    * Editing and deleting entries is not available yet.
+    * Build your own proprietary database, or import one.
+    * Annotate every peak at once, with an isotope check.
+    * Add, edit, delete, import and export compounds in the library manager.
+    * Save the current spectrum with a compound.
 
 ### 🛠 Laboratory Workflow Tools
 * **Instrument Presets:** One-click tolerance settings for common instruments:
@@ -98,7 +140,7 @@ Many compounds share the same mass, so a match on mass alone does not identify a
 graph TD
     A[Input Spectrum List] --> B{Select Action}
     B -->|Generate Plot| C[Interactive Matplotlib Graph]
-    B -->|Search| D[Adduct Calculation]
+    B -->|Search or Annotate All| D[Adduct Calculation]
     D --> E{Source?}
     
     E -->|PubChem| F[REST API Call]
@@ -106,7 +148,8 @@ graph TD
     G --> H[Display Results]
     
     E -->|Local DB| I[SQLite Query]
-    I --> H
+    I --> L[Isotope Check and Score]
+    L --> H
     
     H --> J[Select Result]
     J --> K[Fetch 2D Structure]
