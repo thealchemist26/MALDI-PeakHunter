@@ -51,6 +51,7 @@ def test_every_adduct_converts_back_to_the_neutral_mass():
 
 def test_formulas():
     assert parse_formula("Ca(OH)2") == {"Ca": 1, "O": 2, "H": 2}
+    assert monoisotopic_mass("[13C]6H12O6") == pytest.approx(186.083517, abs=1e-6)
     for bad in ("", "C6H12O6+", "Xx2", "C6(H2", "glucose", "C0"):
         with pytest.raises(ValueError):
             parse_formula(bad)
@@ -223,6 +224,15 @@ def test_lipid_maps_sdf_import_from_zip(library, tmp_path):
     assert (row["external_id"], row["source"]) == ("LMGP01010005", "LIPID MAPS")
     assert row["compound_class"] == "Glycerophosphocholines [GP01]"
     assert library.import_file(path).duplicates == 1
+
+
+def test_sdf_dash_means_no_value(library, tmp_path):
+    path = tmp_path / "lipids.sdf"
+    path.write_text(SDF.replace("PC 34:1", "-") + SDF.replace("C42H82NO8P", "-").replace("759.577805", "-"))
+    result = library.import_file(path)
+    assert (result.added, result.skipped) == (1, 1)
+    assert "no formula" in result.reasons[0]
+    assert library.get(1)["abbreviation"] == ""
 
 
 def test_export_can_be_imported_again(library, tmp_path):

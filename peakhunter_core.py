@@ -9,9 +9,12 @@ from peakhunter_isotopes import ISOTOPES
 
 ELECTRON_MASS = 0.000548579909
 
+# Labelled atoms, written as in C15[13C]3H34O5
+ISOTOPES = {**ISOTOPES, **{f"[{round(mass)}{element}]": [(mass, 1.0)]
+                           for element, isotopes in ISOTOPES.items() if element != "D" for mass, _ in isotopes}}
 MONOISOTOPIC = {element: max(isotopes, key=lambda i: i[1])[0] for element, isotopes in ISOTOPES.items()}
 
-_TOKEN = re.compile(r"([A-Z][a-z]?)(\d*)|(\()|(\))(\d*)")
+_TOKEN = re.compile(r"([A-Z][a-z]?|\[\d+[A-Z][a-z]?\])(\d*)|(\()|(\))(\d*)")
 
 
 @lru_cache(maxsize=100_000)
@@ -284,7 +287,7 @@ def annotate(peaks, library, adducts, tolerance, use_isotopes=True, min_relative
 
 def _group_match(rows, adduct, observed, calculated):
     """One Match for compounds of the same formula, named by their shared short name if they have one."""
-    first = min(rows, key=lambda row: row["name"].lower())
+    first = min(rows, key=lambda row: (len(row["name"]), row["name"].lower()))  # Common names are short
     short = {row["abbreviation"] for row in rows}
     name = short.pop() if len(rows) > 1 and len(short) == 1 and rows[0]["abbreviation"] else first["name"]
     others = sorted({row["name"] for row in rows} - {name})

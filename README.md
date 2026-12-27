@@ -62,6 +62,8 @@ Keep the `peakhunter_*.py` files in the same folder. On Linux you may also need 
 * **LIPID MAPS:** download the SDF from [LIPID MAPS](https://www.lipidmaps.org/databases/lmsd/download) (CC BY 4.0) and import the zip as it is.
 * **Your own CSV or TSV:** the first row names the columns. `name` is required, with a `formula`, `mass` or `precursor_mz`. `class`, `adduct`, `id` and `short name` are optional.
 
+The full LIPID MAPS file of November 2026 gives 50,046 compounds. Its 605 entries without a formula or mass are skipped. Labelled atoms can be written as `[13C]`.
+
 Records that cannot be read are skipped and counted, and compounds already in the library are not added twice.
 
 ### Reading the results

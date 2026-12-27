@@ -237,7 +237,7 @@ def _to_record(values):
     """Map a file's own field names to library fields."""
     plain = {}
     for name, value in values.items():
-        if name and value and str(value).strip():
+        if name and value and str(value).strip() not in ("", "-"):  # LIPID MAPS writes - for no value
             plain.setdefault(_plain(name), str(value).strip())
     record = {field: next((plain[a] for a in aliases if a in plain), "") for field, aliases in ALIASES.items()}
     if not record["source"]:
