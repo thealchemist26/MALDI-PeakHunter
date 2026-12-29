@@ -539,27 +539,29 @@ class MassSpecApp:
                 return
             if not adducts:
                 messagebox.showerror("Error", "Choose at least one adduct.", parent=top)
-            elif self.start_annotation(adducts, *options):
+            elif self.start_annotation(adducts, *options, parent=top):
                 top.destroy()
 
         ttk.Button(frame, text="Annotate", command=start).pack(fill="x", pady=(8, 0))
 
-    def start_annotation(self, adducts, use_isotopes=True, minimum=0.0, per_peak=5):
+    def start_annotation(self, adducts, use_isotopes=True, minimum=0.0, per_peak=5, parent=None):
+        """Messages appear in front of `parent`."""
+        parent = parent or self.root
         if self.library_busy(): return False
         peaks = self.parse_input_spectrum()
         if not peaks:
-            messagebox.showerror("Error", "No peaks to annotate.")
+            messagebox.showerror("Error", "No peaks to annotate.", parent=parent)
             return False
         if not self.library.count():
-            messagebox.showinfo("Library is empty", "Import or add compounds with Manage Library first.")
+            messagebox.showinfo("Library is empty", "Import or add compounds with Manage Library first.", parent=parent)
             return False
         try:
             tolerance = self.get_tolerance()
         except (tk.TclError, ValueError):
-            messagebox.showerror("Error", "The tolerance must be a number above 0.")
+            messagebox.showerror("Error", "The tolerance must be a number above 0.", parent=parent)
             return False
         polarity = "Positive" if adducts[0].charge > 0 else "Negative"
-        if self.recalibrate_first(peaks, tolerance, polarity):
+        if self.recalibrate_first(peaks, tolerance, polarity, parent):
             return True
         matrix = self.matrix_var.get() if IONISATION[self.ionisation_var.get()].uses_matrix else NO_MATRIX
         matrix = None if matrix == NO_MATRIX else (matrix, polarity)
@@ -674,7 +676,7 @@ class MassSpecApp:
     def fitting_sets(self, polarity):
         return reference_sets_for(self.ionisation_var.get(), self.matrix_var.get(), polarity)
 
-    def recalibrate_first(self, peaks, tolerance, polarity):
+    def recalibrate_first(self, peaks, tolerance, polarity, parent):
         """Offer a recalibration if known ions share an error of more than half the tolerance."""
         key = (peaks, tolerance, polarity, self.ionisation_var.get(), self.matrix_var.get())
         if self.calibration or key == self.shift_checked:
@@ -689,7 +691,7 @@ class MassSpecApp:
         if not messagebox.askyesno("Shared mass shift", (
                 f"{shift.agreeing} of {shift.found} known background ions agree that this spectrum reads about "
                 f"{abs(shift.ppm):.0f} ppm too {'high' if shift.ppm > 0 else 'low'}. Matches may be missed or wrong."
-                "\n\nRecalibrate first?")):
+                "\n\nRecalibrate first?"), parent=parent):
             return False
         self.calibration_window(name)
         return True

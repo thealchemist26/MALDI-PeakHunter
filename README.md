@@ -10,6 +10,12 @@ It bridges the gap between raw `m/z` data and chemical identification, offering 
 
 ---
 
+## 🎬 Demo
+
+![Demo of MALDI PeakHunter v1.3](docs/peakhunter-demo.gif)
+
+*Recorded in v1.3 with a simulated spectrum. Try it yourself with the [worked example](#worked-example).*
+
 ## 🆕 What's new in v1.3
 
 **New**
@@ -69,6 +75,18 @@ Your library from v1.2 works as it is. From v1.0 or v1.1 it is upgraded when fir
 * Outside the range of the known ions, the correction at the nearest end is used. Masses there are less certain.
 * The software warns you when unrelated peaks could agree as well by chance. Ions that are not in your sample give a wrong correction, so choose the list with care.
 * The correction belongs to one spectrum. It ends when you load or paste another.
+
+### Worked example
+
+The `examples` folder holds a simulated fingermark peak list, made to read 22 to 45 ppm too low, and a list of 20 compounds. It is not measured data.
+
+1. In **Manage Library**, import `examples/example_compounds.csv`.
+2. Click **Load Peak List** and open `examples/simulated_fingermark.csv`.
+3. Set the ionisation to **Thermal desorption** and the tolerance to 5 ppm.
+4. Click **Annotate All Peaks**, then **Annotate**. The software warns that known ions read about 41 ppm too low. Choose **Yes**.
+5. Click **Apply to Spectrum**, then annotate again.
+
+You should now get 11 matches, which are the 11 compounds put into the spectrum. Without the recalibration there are none at 5 ppm. Your library may add further matches if it already holds other compounds.
 
 ### Mass Error Calculator
 

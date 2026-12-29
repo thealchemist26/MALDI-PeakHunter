@@ -1,0 +1,21 @@
+name,formula,class,adduct,in_example
+Nicotine,C10H14N2,Alkaloid,[M+H]+,yes
+Cotinine,C10H12N2O,Alkaloid,[M+H]+,yes
+Caffeine,C8H10N4O2,Alkaloid,[M+H]+,yes
+Lidocaine,C14H22N2O,Drug,[M+H]+,yes
+Myristic acid,C14H28O2,Fatty acid,[M+H]+,yes
+Palmitic acid,C16H32O2,Fatty acid,[M+H]+,yes
+Oleic acid,C18H34O2,Fatty acid,[M+H]+,yes
+Stearic acid,C18H36O2,Fatty acid,[M+H]+,yes
+Vitamin E,C29H50O2,Vitamin,[M+H]+,yes
+DG 32:0,C35H68O5,Diacylglycerol,[M+H-H2O]+,yes
+DG 34:1,C37H70O5,Diacylglycerol,[M+H-H2O]+,yes
+Ibuprofen,C13H18O2,Drug,[M+H]+,no
+Paracetamol,C8H9NO2,Drug,[M+H]+,no
+Diphenhydramine,C17H21NO,Drug,[M+H]+,no
+Theobromine,C7H8N4O2,Alkaloid,[M+H]+,no
+Linoleic acid,C18H32O2,Fatty acid,[M+H]+,no
+Arachidic acid,C20H40O2,Fatty acid,[M+H]+,no
+Testosterone,C19H28O2,Steroid,[M+H]+,no
+Progesterone,C21H30O2,Steroid,[M+H]+,no
+7-Dehydrocholesterol,C27H44O,Sterol,[M+H]+,no

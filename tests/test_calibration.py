@@ -8,7 +8,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from peakhunter_calibration import (REFERENCE_SETS, calibrate, detect_shift, find_shift, flag_matrix, mass_error,
                                     read_ion, read_ions, reference_sets_for, summarise)
-from peakhunter_core import ADDUCTS, ELECTRON_MASS, Match, PeakList, Tolerance, isotope_score
+from peakhunter_core import (ADDUCTS, ELECTRON_MASS, Match, PeakList, Tolerance, annotate, isotope_score,
+                             parse_peaks)
+from peakhunter_library import Library
 
 SKIN = "Skin and fingermark ions (+)"
 
@@ -154,3 +156,17 @@ def test_isotope_below_the_local_noise_is_not_held_against_a_formula():
     def score(peaks):
         return isotope_score(PeakList(peaks), mz, 1000.0, adduct.composition(formula), 1, Tolerance(5, "ppm"))
     assert score(main + background) > 0.98 > score(main + [(300.0, 0.01)])
+
+
+def test_worked_example_in_the_readme(tmp_path):
+    examples = Path(__file__).resolve().parent.parent / "examples"
+    library = Library(tmp_path / "library.db")
+    library.import_file(examples / "example_compounds.csv")
+    peaks = parse_peaks((examples / "simulated_fingermark.csv").read_text())
+    adducts, tolerance = [ADDUCTS["[M+H]+"], ADDUCTS["[M+H-H2O]+"]], Tolerance(5, "ppm")
+    assert not annotate(peaks, library, adducts, tolerance)
+    fit = calibrate(peaks, ions_of(SKIN))
+    results = annotate([(float(fit.correct(mz)), i) for mz, i in peaks], library, adducts, tolerance)
+    library.close()
+    names = {match.name for matches in results.values() for match in matches}
+    assert fit.used == 39 and len(names) == 11 and "Ibuprofen" not in names
