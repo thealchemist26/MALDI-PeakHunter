@@ -11,7 +11,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import maldi_peakhunter as mp
-from peakhunter_core import ADDUCTS, DEFAULT_ADDUCTS, Tolerance, isotope_pattern, monoisotopic_mass
+from peakhunter_calibration import IONISATION, REFERENCE_SETS, read_ions
+from peakhunter_core import ADDUCTS, Tolerance, isotope_pattern, monoisotopic_mass
 
 NEUTRAL_MASS = 400.0
 
@@ -156,7 +157,7 @@ def test_annotate_all_and_export(app, tmp_path, monkeypatch):
         for offset, relative in enumerate(isotope_pattern(ion.composition("C42H82NO8P"))):
             lines.append(f"{ion.mz(monoisotopic_mass('C42H82NO8P')) + offset * 1.00336:.5f}, {height * relative}")
     set_spectrum(app, "\n".join(lines))
-    assert app.start_annotation([ADDUCTS[name] for name in DEFAULT_ADDUCTS["Positive"]])
+    assert app.start_annotation([ADDUCTS[name] for name in IONISATION["MALDI"].adducts["Positive"]])
     wait_for(app, lambda: app.result_rows)
     assert [row["adduct"] for row in app.result_rows] == ["[M+H]+", "[M+Na]+"]
     assert app.result_rows[0]["support"] == "[M+Na]+"
@@ -190,3 +191,77 @@ def test_library_manager_import_edit_delete(app, tmp_path, monkeypatch):
     table.selection_set(table.get_children()[0])
     app.delete_compounds()
     assert [row["name"] for row in app.library.find()] == ["Glucose"]
+
+
+def shifted_skin_spectrum():
+    """Known skin ions and stearic acid, all read 40 ppm too low."""
+    ions = read_ions(REFERENCE_SETS["Skin and fingermark ions (+)"][1])[0]
+    stearic = ADDUCTS["[M+H]+"].mz(monoisotopic_mass("C18H36O2"))
+    return "\n".join(f"{mz * (1 - 40e-6):.5f}, 1000" for mz in [ion.mz for ion in ions] + [stearic])
+
+
+def test_shared_shift_leads_to_recalibration_and_annotation(app, monkeypatch):
+    questions = []
+    monkeypatch.setattr(mp.messagebox, "askyesno", lambda title, text, **kwargs: questions.append(text) or True)
+    windows = []
+    open_window = app.calibration_window
+    monkeypatch.setattr(app, "calibration_window", lambda name=None: windows.append(open_window(name)))
+    app.library.add({"name": "Stearic acid", "formula": "C18H36O2"})
+    app.ionisation_var.set("Thermal desorption")
+    app.tolerance_var.set(5)
+    app.tol_unit.set("ppm")
+    set_spectrum(app, shifted_skin_spectrum())
+    adducts = [ADDUCTS[name] for name in IONISATION["Thermal desorption"].adducts["Positive"]]
+
+    app.start_annotation(adducts)
+    assert "40 ppm too low" in questions[0] and not app.result_rows
+    windows[0].apply()
+    assert "Recalibrated on 39 ions" == app.calibration_status.get()
+    app.start_annotation(adducts)
+    wait_for(app, lambda: app.result_rows)
+    (row,) = app.result_rows
+    assert row["mz"] == "285.2788" and row["raw"] == "285.2674" and abs(float(row["ppm"])) < 0.2
+    assert len(questions) == 1
+
+    assert "39 ions" in app.add_to_db_window().entries["notes"].get()
+    set_spectrum(app, "500.1, 10")   # Another spectrum must not inherit the correction
+    assert app.parse_input_spectrum() == [(500.1, 10.0)]
+    assert app.calibration is None and app.calibration_status.get() == "Not recalibrated"
+
+
+def test_declined_recalibration_is_not_asked_again(app, monkeypatch):
+    questions = []
+    monkeypatch.setattr(mp.messagebox, "askyesno", lambda *args, **kwargs: questions.append(args) and False)
+    app.library.add({"name": "Stearic acid", "formula": "C18H36O2"})
+    set_spectrum(app, shifted_skin_spectrum())
+    for _ in range(2):
+        app.status_var.set("")
+        app.start_annotation([ADDUCTS["[M+H]+"]])
+        wait_for(app, lambda: "peaks have library matches" in app.status_var.get())
+    assert len(questions) == 1
+
+
+def test_recalibration_can_be_edited_saved_and_removed(app, tmp_path, monkeypatch):
+    set_spectrum(app, "556.3, 100\n300.1, 50")
+    window = app.calibration_window("Common contaminants (+)")
+    window.text.delete("1.0", tk.END)
+    window.text.insert("1.0", "Lock mass, 556.2766")
+    window.apply()       # Uses the edited list, without pressing Fit first
+    assert app.calibration.used == 1
+    path = tmp_path / "peaks.csv"
+    monkeypatch.setattr(mp.filedialog, "asksaveasfilename", lambda **kwargs: str(path))
+    app.save_peaks()
+    assert path.read_text().splitlines()[2].startswith("556.27660,")
+    app.calibration_window().remove()
+    assert app.parse_input_spectrum()[0][0] == 556.3
+
+
+def test_mass_error_window(app, tmp_path, monkeypatch):
+    window = app.mass_error_window()
+    first = window.table.item(window.table.get_children()[0], "values")
+    assert "electron mass" in first[-1]
+    assert "n = 2" in window.summary.get()
+    path = tmp_path / "errors.csv"
+    monkeypatch.setattr(mp.filedialog, "asksaveasfilename", lambda **kwargs: str(path))
+    window.save()
+    assert len(path.read_text(encoding="utf-8-sig").splitlines()) == 3

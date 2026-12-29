@@ -93,6 +93,7 @@ ADDUCTS = {adduct.name: adduct for adduct in (
     Adduct("[M+Na+K-H]+", "NaK", "H"),
     Adduct("[M+2K-H]+", "K2", "H"),
     Adduct("[M]+", ""),
+    Adduct("[M-H]+", "", "H"),
     Adduct("[2M+H]+", "H", molecules=2),
     Adduct("[M-H]-", "", "H", charge=-1),
     Adduct("[M+Cl]-", "Cl", charge=-1),
@@ -103,7 +104,6 @@ ADDUCTS = {adduct.name: adduct for adduct in (
     Adduct("[2M-H]-", "", "H", charge=-1, molecules=2),
     Adduct("Neutral (M)", charge=0),
 )}
-DEFAULT_ADDUCTS = {"Positive": ("[M+H]+", "[M+Na]+", "[M+K]+"), "Negative": ("[M-H]-", "[M+Cl]-")}
 
 
 def adducts_for(polarity):
@@ -148,13 +148,29 @@ class Tolerance:
         return mz * self.value / 1e6 if self.unit == "ppm" else self.value
 
 
+DENSE = 100  # Peaks within 30 m/z that mark a list as unfiltered
+
+
 class PeakList:
     """Peaks as (m/z, intensity) pairs, sorted by m/z."""
 
     def __init__(self, peaks):
         self.peaks = sorted(peaks)
         self.mzs = [mz for mz, _ in self.peaks]
-        self.floor = min((intensity for _, intensity in self.peaks if intensity > 0), default=0.0)
+        self.weakest = min((intensity for _, intensity in self.peaks if intensity > 0), default=0.0)
+        self._floors = {}
+
+    def floor(self, mz):
+        """Intensity below which a peak may be missing from the list.
+
+        This is the weakest peak, or the local noise level in a dense, unfiltered list.
+        """
+        region = round(mz / 10)
+        if region not in self._floors:
+            low, high = bisect_left(self.mzs, region * 10 - 15), bisect_right(self.mzs, region * 10 + 15)
+            near = sorted(i for _, i in self.peaks[low:high] if i > 0)
+            self._floors[region] = near[len(near) // 4] if len(near) >= DENSE else self.weakest
+        return self._floors[region]
 
     def intensity_between(self, low, high):
         return sum(i for _, i in self.peaks[bisect_left(self.mzs, low):bisect_right(self.mzs, high)])
@@ -169,17 +185,17 @@ def isotope_score(peaks, mz, intensity, composition, charge, tolerance):
 
     A missing isotope peak counts fully against the formula. A peak that is too strong counts half,
     because another compound may overlap it. A missing peak is ignored if it was expected to be weaker
-    than anything in the list. Returns None if that leaves nothing to compare.
+    than the weakest peak or the local noise. Returns None if that leaves nothing to compare.
     """
     if intensity <= 0 or not charge:
         return None
     difference = largest = 0.0
-    window = tolerance.at(mz)
+    window, floor = tolerance.at(mz), peaks.floor(mz)
     for offset, relative in enumerate(isotope_pattern(composition)[1:], 1):
         expected = intensity * relative
         low, high = (offset * step / abs(charge) for step in ISOTOPE_STEP)
         observed = peaks.intensity_between(mz + low - window, mz + high + window)
-        if expected < peaks.floor and not observed:
+        if expected < floor and not observed:
             continue
         difference += expected - observed if observed < expected else (observed - expected) / 2
         largest += max(observed, expected)
