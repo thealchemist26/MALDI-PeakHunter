@@ -1,4 +1,4 @@
-# 🧪 MALDI PeakHunter v1.2
+# 🧪 MALDI PeakHunter v1.3
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?style=for-the-badge&logo=python&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey?style=for-the-badge)
@@ -10,33 +10,28 @@ It bridges the gap between raw `m/z` data and chemical identification, offering 
 
 ---
 
-## 🆕 What's new in v1.2
+## 🆕 What's new in v1.3
 
 **New**
 
-* **Annotate All Peaks.** Search the whole peak list against your library in one step, with several adducts.
-* **Negative mode.** `[M-H]-`, `[M+Cl]-` and five more adducts, for the library and for PubChem. Positive mode gains five more.
-* **Isotope check.** The M+1 to M+3 peaks are compared with the pattern expected from the formula.
-* **Library manager.** Browse, search, add, edit, delete, import and export compounds.
-* **Import** from CSV, TSV and SDF files, including the LIPID MAPS download.
-* **Load Peak List** opens a CSV or text file.
-* Compounds with the same formula share one row, because mass cannot tell them apart.
+* **Recalibrate.** Known background ions, or your own lock masses, are used to correct the mass scale. A plot shows the error before you apply it.
+* **Warning for a shared mass shift.** Before annotating, the software checks whether known ions share an error that is larger than half your tolerance, and offers to recalibrate.
+* **Mass Error Calculator.** Exact m/z with the electron mass, and errors in ppm and mDa for a list of ions, with mean, standard deviation and RMS. It notices a reference m/z that leaves out the electron mass.
+* **Settings by ionisation method.** MALDI, DESI or ESI, and thermal desorption select suitable adducts and known ions.
+* **Matrix ions are flagged** for seven common MALDI matrices, when you choose yours.
+* `[M-H]+` is a new adduct.
 
 **Fixed**
 
-* A PubChem error, such as a busy server, was shown as "No matches found". It is now reported as an error.
-* PubChem is asked only for compound IDs in the first step, not for complete records.
-* The ppm error now has a sign and is calculated on the m/z.
-* The status bar was hidden behind the main panels.
-* A formula that cannot be read is refused when you save a compound.
-
-Your existing library is upgraded when you first open it. A copy is kept as `my_ms_library_backup_before_v1.2.db`.
+* Plotting a second spectrum, or the same one again, failed with an error.
+* In unfiltered peak lists, an isotope peak hidden in the noise counted against the correct formula. The local noise level is now used.
 
 ## 🗂 Version history
 
 | Version | File | Changes |
 | --- | --- | --- |
-| v1.2 | `maldi_peakhunter.py` | Listed above |
+| v1.3 | `maldi_peakhunter.py` | Listed above |
+| v1.2 | [`older_versions/v1.2`](older_versions/v1.2) | Annotate All Peaks, negative mode, isotope check, library manager with CSV, TSV and SDF import. PubChem errors are no longer shown as "No matches found" |
 | v1.1 | [`older_versions/maldi_peakhunter_v1.1.py`](older_versions/maldi_peakhunter_v1.1.py) | Corrected the `[M+Na]+`, `[M+K]+` and `[M+NH4]+` masses (about 1.4 ppm at m/z 400), ranked up to 1,000 PubChem compounds instead of 40, added **Add to Local DB** |
 | v1.0 | [`older_versions/maldi_peakhunter_v1.0.py`](older_versions/maldi_peakhunter_v1.0.py) | First version (was `Code v1`) |
 
@@ -53,9 +48,31 @@ Keep the `peakhunter_*.py` files in the same folder. On Linux you may also need 
 
 1. Click **Manage Library**, then **Import**, and choose a compound list.
 2. Paste a peak list as `m/z, intensity`, or click **Load Peak List**.
-3. Set the tolerance, click **Annotate All Peaks**, and choose the ion mode and adducts.
+3. Choose the ionisation method, and the matrix for MALDI.
+4. Set the tolerance, click **Annotate All Peaks**, and choose the ion mode and adducts.
+
+Your library from v1.2 works as it is. From v1.0 or v1.1 it is upgraded when first opened, and a copy is kept as `my_ms_library_backup_before_v1.2.db`.
 
 **Search PubChem:** click **Generate Plot**, then click a peak.
+
+### Recalibrating a spectrum
+
+1. Click **Recalibrate** and choose the list of known ions that fits your sample. You can edit it, or type your own lock masses as `name, exact m/z` or `name, formula, adduct`.
+2. Check the plot. The points should follow one smooth curve.
+3. Click **Apply to Spectrum**. Plots, searches and exports then use the corrected m/z. The peaks in the text box stay as measured, and the results show both values.
+
+![Recalibration](docs/recalibrate.png)
+
+*Simulated data.*
+
+* The correction is a constant, or a straight, quadratic or cubic curve, depending on how many ions are found and how well each curve predicts an ion left out of the fit.
+* Outside the range of the known ions, the correction at the nearest end is used. Masses there are less certain.
+* The software warns you when unrelated peaks could agree as well by chance. Ions that are not in your sample give a wrong correction, so choose the list with care.
+* The correction belongs to one spectrum. It ends when you load or paste another.
+
+### Mass Error Calculator
+
+Write one ion a line as `name, formula, adduct, measured m/z, reference m/z`. The name and the reference are optional. Ion formulas such as `C6H8N3O+` need no adduct. The electron mass (0.55 mDa) is 2.8 ppm at m/z 195, so it matters for high-resolution data.
 
 ### Compound lists you can import
 
@@ -78,7 +95,7 @@ Mass and isotopes suggest a formula. They do not identify a compound, so confirm
 
 ## 📸 Screenshots
 
-**Annotate All Peaks in v1.2, on simulated data**
+**Annotate All Peaks, on simulated data (v1.2)**
 
 ![Annotated peak list](docs/annotate_all_peaks.png)
 
@@ -116,7 +133,7 @@ The pictures below show v1.0.
 1.  **PubChem API Integration:** Real-time searching of the NCBI PubChem database.
     * Fetches Monoisotopic Mass, Name, Formula, and 2D Structure.
     * **Smart Filtering:** Filter results by class (Lipids, Peptides, Metabolites, Drugs, etc.).
-    * **Adduct Handling:** Automatically calculates neutral mass for 17 adducts in positive and negative mode.
+    * **Adduct Handling:** Automatically calculates neutral mass for 18 adducts in positive and negative mode.
 2.  **Local Library (SQLite):**
     * Build your own proprietary database, or import one.
     * Annotate every peak at once, with an isotope check.
@@ -124,6 +141,8 @@ The pictures below show v1.0.
     * Save the current spectrum with a compound.
 
 ### 🛠 Laboratory Workflow Tools
+* **Recalibration** on known ions or lock masses.
+* **Mass Error Calculator** with electron mass correction.
 * **Instrument Presets:** One-click tolerance settings for common instruments:
     * MALDI MRT (High Res)
     * Cyclic IMS
@@ -140,7 +159,8 @@ The pictures below show v1.0.
 
 ```mermaid
 graph TD
-    A[Input Spectrum List] --> B{Select Action}
+    A[Input Spectrum List] --> R[Optional Recalibration]
+    R --> B{Select Action}
     B -->|Generate Plot| C[Interactive Matplotlib Graph]
     B -->|Search or Annotate All| D[Adduct Calculation]
     D --> E{Source?}

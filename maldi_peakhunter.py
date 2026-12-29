@@ -1,4 +1,4 @@
-"""MALDI PeakHunter v1.2: plot a mass spectrum and search its peaks in PubChem or a local library."""
+"""MALDI PeakHunter v1.3: plot a mass spectrum and search its peaks in PubChem or a local library."""
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import json
@@ -12,7 +12,9 @@ import threading
 import sys
 import numpy as np
 
-from peakhunter_core import ADDUCTS, DEFAULT_ADDUCTS, Tolerance, adducts_for, annotate, parse_peaks
+from peakhunter_calibration import (IONISATION, MATRICES, REFERENCE_SETS, SEARCH_WINDOW, calibrate, detect_shift,
+                                    flag_matrix, mass_error, read_ions, reference_sets_for, summarise)
+from peakhunter_core import ADDUCTS, Tolerance, adducts_for, annotate, parse_peaks
 from peakhunter_library import Library
 
 # --- IMAGE HANDLING (Pillow) ---
@@ -25,7 +27,7 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
 # --- CONFIGURATION ---
-__version__ = "1.2"
+__version__ = "1.3"
 MAX_CANDIDATES = 1000  # PubChem compounds ranked per search
 BATCH_SIZE = 200       # compounds requested at a time
 PUBCHEM_URL = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/monoisotopic_mass"
@@ -60,10 +62,18 @@ CLASS_KEYWORDS = {
 # Result table: column, heading, width. The last one is not shown.
 RESULT_COLUMNS = (
     ("rank", "Rank", 45), ("source", "Source", 65), ("name", "Name", 260), ("formula", "Formula", 105),
-    ("adduct", "Adduct", 85), ("mz", "Observed m/z", 95), ("ppm", "Error (ppm)", 80),
+    ("adduct", "Adduct", 85), ("mz", "Observed m/z", 95), ("raw", "Before recal.", 95),
+    ("ppm", "Error (ppm)", 80),
     ("isotopes", "Isotopes (%)", 80), ("score", "Score", 50), ("support", "Other adducts", 120),
     ("cls", "Class", 120), ("note", "Note", 200), ("identifier", "ID", 0),
 )
+
+NO_MATRIX = "None or other"
+
+MASS_ERROR_HELP = """# One ion a line: name, formula, adduct, measured m/z, reference m/z
+# The name and the reference m/z are optional. Ion formulas need no adduct, as in the last line.
+Caffeine, C8H10N4O2, [M+H]+, 195.0880, 195.0882
+Caffeine fragment, C6H8N3O+, 138.0664"""
 
 LIBRARY_FORM = (
     ("name", "Name"), ("abbreviation", "Short name"), ("formula", "Formula"),
@@ -95,6 +105,9 @@ class MassSpecApp:
         self.latest_search_id = 0 # To prevent old slow searches from overwriting new ones
         self.current_structure_image = None # Prevent garbage collection
         self.result_rows = []
+        self.calibration = None       # Applies only to the peaks in calibrated_peaks
+        self.calibrated_peaks = None
+        self.shift_checked = None     # Peaks and settings whose shared mass shift was already reported
 
         # --- GUI LAYOUT ---
         
@@ -119,6 +132,19 @@ class MassSpecApp:
         self.cb_inst = ttk.Combobox(self.frame_top, textvariable=self.inst_var, values=list(INSTRUMENTS.keys()), state="readonly")
         self.cb_inst.pack(fill="x", padx=5, pady=2)
         self.cb_inst.bind("<<ComboboxSelected>>", self.apply_instrument_preset)
+
+        row = ttk.Frame(self.frame_top)
+        row.pack(fill="x", padx=5, pady=2)
+        row.columnconfigure((0, 1), weight=1, uniform="half")
+        self.ionisation_var = tk.StringVar(value="MALDI")
+        self.matrix_var = tk.StringVar(value=NO_MATRIX)
+        ttk.Label(row, text="Ionisation:").grid(row=0, column=0, sticky="w")
+        ttk.Label(row, text="Matrix:").grid(row=0, column=1, sticky="w")
+        ionisation = ttk.Combobox(row, textvariable=self.ionisation_var, values=list(IONISATION), state="readonly", width=16)
+        ionisation.grid(row=1, column=0, sticky="ew")
+        ionisation.bind("<<ComboboxSelected>>", self.apply_ionisation)
+        self.cb_matrix = ttk.Combobox(row, textvariable=self.matrix_var, values=[NO_MATRIX, *MATRICES], state="readonly", width=14)
+        self.cb_matrix.grid(row=1, column=1, sticky="ew")
 
         ttk.Label(self.frame_top, text="Tolerance:").pack(anchor="w", padx=5)
         self.tolerance_var = tk.DoubleVar(value=0.005) 
@@ -155,7 +181,7 @@ class MassSpecApp:
             ttk.Checkbutton(self.frame_filters, text=cls_name, variable=var).pack(anchor="w", padx=5)
 
         # 3. INPUT
-        self.frame_input = ttk.LabelFrame(self.pan_left, text="Input Spectrum")
+        self.frame_input = ttk.LabelFrame(self.pan_left, text="Input Spectrum (as measured)")
         self.txt_input = tk.Text(self.frame_input, width=30, height=10)
         self.txt_input.pack(fill="both", expand=True, padx=5, pady=5)
         self.txt_input.insert("1.0", "Example:\n411.22046, 10000\n611.09, 50000\n760.585, 25000")
@@ -163,13 +189,19 @@ class MassSpecApp:
         # Buttons, placed before the text box so that they stay visible in a short window
         self.frame_buttons = ttk.Frame(self.pan_left)
         self.frame_buttons.pack(side="bottom", fill="x")
-        ttk.Button(self.frame_buttons, text="Load Peak List...", command=self.load_peak_list).pack(fill="x", pady=2)
-        ttk.Button(self.frame_buttons, text="Generate Plot", command=self.plot_spectrum).pack(fill="x", pady=2)
-        ttk.Button(self.frame_buttons, text="Annotate All Peaks...", command=self.annotate_window).pack(fill="x", pady=2)
-        ttk.Button(self.frame_buttons, text="Search Local DB", command=self.search_local_db).pack(fill="x", pady=2)
-        ttk.Button(self.frame_buttons, text="Add to Local DB", command=self.add_to_db_window).pack(fill="x", pady=2)
-        ttk.Button(self.frame_buttons, text="Manage Library...", command=self.manage_library).pack(fill="x", pady=2)
-        ttk.Button(self.frame_buttons, text="Export Results (.csv)", command=self.export_csv).pack(fill="x", pady=2)
+        self.frame_buttons.columnconfigure((0, 1), weight=1, uniform="half")
+        self.calibration_status = tk.StringVar()
+        ttk.Label(self.frame_buttons, textvariable=self.calibration_status).grid(row=0, column=0, columnspan=2, sticky="w")
+        for index, (text, command) in enumerate((
+                ("Load Peak List...", self.load_peak_list), ("Generate Plot", self.plot_spectrum),
+                ("Recalibrate...", self.calibration_window), ("Annotate All Peaks...", self.annotate_window),
+                ("Search Local DB", self.search_local_db), ("Add to Local DB", self.add_to_db_window),
+                ("Manage Library...", self.manage_library), ("Mass Error Calculator...", self.mass_error_window))):
+            ttk.Button(self.frame_buttons, text=text, command=command).grid(
+                row=1 + index // 2, column=index % 2, sticky="ew", padx=1, pady=1)
+        ttk.Button(self.frame_buttons, text="Export Results (.csv)", command=self.export_csv).grid(
+            row=5, column=0, columnspan=2, sticky="ew", padx=1, pady=1)
+        self.set_calibration(None)
         self.frame_input.pack(fill="both", expand=True, pady=5)
 
         # 4. PLOT AREA (Top Right)
@@ -289,6 +321,7 @@ class MassSpecApp:
         self.ints_array = ints
 
         self.ax.clear()
+        self.active_labels.clear()  # Removed with the old plot
         self.ax.set_xlabel("m/z")
         self.ax.set_ylabel("Intensity")
         
@@ -356,9 +389,9 @@ class MassSpecApp:
         self.latest_search_id = time.time()
         threading.Thread(target=self.search_pubchem, daemon=True, args=(
             float(target_mz), ADDUCTS[self.adduct_var.get()], tolerance, classes, ppm_limit,
-            self.latest_search_id)).start()
+            self.latest_search_id, self.raw_mzs())).start()
 
-    def search_pubchem(self, target_mz, adduct, tolerance, classes, ppm_limit, search_id):
+    def search_pubchem(self, target_mz, adduct, tolerance, classes, ppm_limit, search_id, raw=None):
         window = tolerance.at(target_mz)
         low, high = adduct.neutral_mass(target_mz - window), adduct.neutral_mass(target_mz + window)
         if low <= 0:
@@ -384,12 +417,12 @@ class MassSpecApp:
                 self.update_status(f"No PubChem matches for {target_mz:.4f} as {adduct.name}.")
                 return
 
-            self.fetch_filter_rank(cids, target_mz, adduct, classes, ppm_limit, search_id)
+            self.fetch_filter_rank(cids, target_mz, adduct, classes, ppm_limit, search_id, raw)
 
         except Exception as e:
             self.safe_msg("Error", str(e), "error")
 
-    def fetch_filter_rank(self, cids, target_mz, adduct, classes, ppm_limit, search_id):
+    def fetch_filter_rank(self, cids, target_mz, adduct, classes, ppm_limit, search_id, raw=None):
         candidates = cids[:MAX_CANDIDATES]
         
         try:
@@ -416,7 +449,7 @@ class MassSpecApp:
                     continue
                 ranked.append({
                     "source": "PubChem", "name": name, "formula": prop.get("MolecularFormula", "?"),
-                    "adduct": adduct.name, "mz": f"{target_mz:.4f}",
+                    "adduct": adduct.name, "mz": f"{target_mz:.4f}", "raw": (raw or {}).get(target_mz, ""),
                     "error": (target_mz - calculated) / calculated * 1e6,
                     "cls": matched or "", "identifier": prop.get("CID", "")})
             ranked.sort(key=lambda row: abs(row["error"]))
@@ -448,10 +481,11 @@ class MassSpecApp:
 
     # --- LIBRARY ANNOTATION ---
     @staticmethod
-    def match_row(rank, match):
+    def match_row(rank, match, raw):
+        """`raw` holds the m/z before recalibration, by corrected m/z."""
         name = f"{match.name} (+{len(match.isomers)} isomers)" if match.isomers else match.name
         return {"rank": rank, "source": match.source, "name": name, "formula": match.formula,
-                "adduct": match.adduct, "mz": f"{match.observed_mz:.4f}", "ppm": f"{round(match.ppm, 2) + 0.0:+.2f}",
+                "adduct": match.adduct, "mz": f"{match.observed_mz:.4f}", "raw": raw.get(match.observed_mz, ""), "ppm": f"{round(match.ppm, 2) + 0.0:+.2f}",
                 "isotopes": "" if match.isotopes is None else f"{100 * match.isotopes:.0f}",
                 "score": f"{match.score:.0f}", "support": ", ".join(match.support), "cls": match.compound_class,
                 "note": match.note, "identifier": match.identifier, "isomers": match.isomers}
@@ -469,17 +503,18 @@ class MassSpecApp:
         ttk.Label(row, text="Ion mode:").pack(side="left")
         adduct_frame = ttk.LabelFrame(frame, text="Adducts")
         chosen = {}
+        defaults = IONISATION[self.ionisation_var.get()].adducts
 
         def list_adducts():
             for widget in adduct_frame.winfo_children():
                 widget.destroy()
             chosen.clear()
             for index, adduct in enumerate(adducts_for(polarity.get())):
-                chosen[adduct.name] = tk.BooleanVar(value=adduct.name in DEFAULT_ADDUCTS[polarity.get()])
+                chosen[adduct.name] = tk.BooleanVar(value=adduct.name in defaults[polarity.get()])
                 ttk.Checkbutton(adduct_frame, text=adduct.name, variable=chosen[adduct.name]).grid(
                     row=index // 2, column=index % 2, sticky="w", padx=5)
 
-        for mode in DEFAULT_ADDUCTS:
+        for mode in defaults:
             ttk.Radiobutton(row, text=mode, value=mode, variable=polarity, command=list_adducts).pack(side="left", padx=5)
         adduct_frame.pack(fill="x", pady=8)
         list_adducts()
@@ -523,20 +558,28 @@ class MassSpecApp:
         except (tk.TclError, ValueError):
             messagebox.showerror("Error", "The tolerance must be a number above 0.")
             return False
+        polarity = "Positive" if adducts[0].charge > 0 else "Negative"
+        if self.recalibrate_first(peaks, tolerance, polarity):
+            return True
+        matrix = self.matrix_var.get() if IONISATION[self.ionisation_var.get()].uses_matrix else NO_MATRIX
+        matrix = None if matrix == NO_MATRIX else (matrix, polarity)
         self.latest_search_id = time.time()
         self.update_status(f"Annotating {len(peaks)} peaks...")
         threading.Thread(target=self.run_annotation, daemon=True, args=(
-            peaks, adducts, tolerance, use_isotopes, minimum, per_peak, self.latest_search_id)).start()
+            peaks, adducts, tolerance, use_isotopes, minimum, per_peak, matrix, self.raw_mzs(),
+            self.latest_search_id)).start()
         return True
 
-    def run_annotation(self, peaks, adducts, tolerance, use_isotopes, minimum, per_peak, search_id):
+    def run_annotation(self, peaks, adducts, tolerance, use_isotopes, minimum, per_peak, matrix, raw, search_id):
         try:
             results = annotate(peaks, self.library, adducts, tolerance, use_isotopes, minimum, per_peak)
+            if matrix:
+                flag_matrix(results, *matrix, tolerance)
         except Exception as e:
             self.safe_msg("Error", str(e), "error")
             return
         if search_id != self.latest_search_id: return
-        rows = [self.match_row(rank, match) for mz in sorted(results) for rank, match in enumerate(results[mz], 1)]
+        rows = [self.match_row(rank, match, raw) for mz in sorted(results) for rank, match in enumerate(results[mz], 1)]
         self.safe_gui_call(self.show_rows, rows)
         self.update_status(f"{len(results)} of {len(peaks)} peaks have library matches.")
 
@@ -574,9 +617,28 @@ class MassSpecApp:
             raise ValueError("The tolerance must be above 0")
         return Tolerance(value, self.tol_unit.get())
 
-    def parse_input_spectrum(self):
-        """Peaks in the text box, the most intense first."""
+    def raw_peaks(self):
+        """Peaks in the text box as measured, the most intense first."""
         return sorted(parse_peaks(self.txt_input.get("1.0", tk.END)), key=lambda p: p[1], reverse=True)
+
+    def parse_input_spectrum(self):
+        """Peaks in the text box, the most intense first, with the recalibration applied.
+
+        The recalibration belongs to one spectrum, so it ends when the peaks change.
+        """
+        peaks = self.raw_peaks()
+        if self.calibration and peaks != self.calibrated_peaks:
+            self.set_calibration(None)
+            self.update_status("The peaks changed, so the recalibration was removed.")
+        if not self.calibration:
+            return peaks
+        return list(zip(self.calibration.correct(np.array([mz for mz, _ in peaks])).tolist(), [i for _, i in peaks]))
+
+    def raw_mzs(self):
+        """{corrected m/z: measured m/z as text}, empty without a recalibration."""
+        if not self.calibration: return {}
+        measured = [mz for mz, _ in self.calibrated_peaks]
+        return dict(zip(self.calibration.correct(np.array(measured)).tolist(), [f"{mz:.4f}" for mz in measured]))
 
     def load_peak_list(self):
         path = filedialog.askopenfilename(filetypes=[("Peak lists", "*.csv *.txt *.tsv *.xy"), ("All files", "*.*")])
@@ -592,12 +654,243 @@ class MassSpecApp:
             return
         self.txt_input.delete("1.0", tk.END)
         self.txt_input.insert("1.0", "\n".join(f"{mz}, {intensity}" for mz, intensity in peaks))
+        self.set_calibration(None)
         self.plot_spectrum()
         self.update_status(f"Loaded {len(peaks)} peaks.")
 
     def apply_instrument_preset(self, event=None):
         val = INSTRUMENTS.get(self.inst_var.get())
         if val: self.tolerance_var.set(val); self.tol_unit.set("Da")
+
+    def apply_ionisation(self, event=None):
+        uses_matrix = IONISATION[self.ionisation_var.get()].uses_matrix
+        self.cb_matrix.config(state="readonly" if uses_matrix else "disabled")
+
+    # --- RECALIBRATION ---
+    def set_calibration(self, calibration, peaks=None):
+        self.calibration, self.calibrated_peaks = calibration, peaks
+        self.calibration_status.set(f"Recalibrated on {calibration.used} ions" if calibration else "Not recalibrated")
+
+    def fitting_sets(self, polarity):
+        return reference_sets_for(self.ionisation_var.get(), self.matrix_var.get(), polarity)
+
+    def recalibrate_first(self, peaks, tolerance, polarity):
+        """Offer a recalibration if known ions share an error of more than half the tolerance."""
+        key = (peaks, tolerance, polarity, self.ionisation_var.get(), self.matrix_var.get())
+        if self.calibration or key == self.shift_checked:
+            return False
+        self.shift_checked = key
+        name, shift = detect_shift(peaks, self.fitting_sets(polarity)) or (None, None)
+        if not shift or not shift.convincing:
+            return False
+        middle = float(np.median([mz for mz, _ in peaks]))
+        if abs(shift.ppm) * middle * 1e-6 <= tolerance.at(middle) / 2:
+            return False
+        if not messagebox.askyesno("Shared mass shift", (
+                f"{shift.agreeing} of {shift.found} known background ions agree that this spectrum reads about "
+                f"{abs(shift.ppm):.0f} ppm too {'high' if shift.ppm > 0 else 'low'}. Matches may be missed or wrong."
+                "\n\nRecalibrate first?")):
+            return False
+        self.calibration_window(name)
+        return True
+
+    def calibration_window(self, set_name=None):
+        """Fit the mass error on known ions, show it, and apply it to the spectrum."""
+        peaks = self.raw_peaks()
+        if not peaks:
+            messagebox.showerror("Error", "No peaks to recalibrate.")
+            return
+        if not set_name:
+            choices = self.fitting_sets("Positive") + self.fitting_sets("Negative")
+            set_name = (detect_shift(peaks, choices) or (choices[0],))[0]
+        top = tk.Toplevel(self.root)
+        top.title("Recalibrate")
+        top.geometry("1150x700")
+        left = ttk.Frame(top, padding=8)
+        left.pack(side="left", fill="y")
+        right = ttk.Frame(top, padding=8)
+        right.pack(side="right", fill="both", expand=True)
+
+        ttk.Label(left, text="Known ions:").pack(anchor="w")
+        chosen = tk.StringVar(value=set_name)
+        box = ttk.Combobox(left, textvariable=chosen, values=list(REFERENCE_SETS), state="readonly", width=42)
+        box.pack(fill="x")
+        ttk.Label(left, text="Edit the list, or type your own lock masses:\nname, formula, adduct   or   name, exact m/z").pack(
+            anchor="w", pady=(6, 0))
+        buttons = ttk.Frame(left)
+        buttons.pack(side="bottom", fill="x")
+        row = ttk.Frame(left)
+        row.pack(side="bottom", anchor="w", pady=5)
+        ttk.Label(row, text="Look within ± ppm:").pack(side="left")
+        window = tk.DoubleVar(value=SEARCH_WINDOW)
+        ttk.Entry(row, textvariable=window, width=8).pack(side="left", padx=5)
+        text = tk.Text(left, width=46, height=10)
+        text.pack(fill="both", expand=True)
+
+        summary = tk.StringVar()
+        ttk.Label(right, textvariable=summary, wraplength=700, justify="left").pack(anchor="w")
+        figure = Figure(figsize=(6, 3), dpi=100)
+        axes = figure.add_subplot(111)
+        canvas = FigureCanvasTkAgg(figure, master=right)
+        canvas.get_tk_widget().pack(fill="both", expand=True)
+        table = self.make_table(right, (("name", "Known ion", 200), ("exact", "Exact m/z", 90), ("measured", "Measured", 90),
+                                        ("before", "Error (ppm)", 85), ("after", "After (ppm)", 85), ("used", "Used", 50)))
+
+        def find():
+            top.result, top.result_text = None, text.get("1.0", tk.END)
+            table.delete(*table.get_children())
+            axes.clear()
+            ions, problems = read_ions(top.result_text)
+            try:
+                width = window.get()
+            except tk.TclError:
+                width = 0
+            if problems or not ions or not 0 < width <= 1000:
+                messagebox.showerror("Error", "\n".join(problems[:5]) or "Give at least one known ion, and a window up to 1000 ppm.",
+                                     parent=top)
+                return
+            fit = top.result = calibrate(peaks, ions, width, chosen.get())
+            if fit is None:
+                summary.set("None of these ions has a peak in the search window.")
+                canvas.draw_idle()
+                return
+            shift = fit.shift
+            curve = ("constant", "straight", "quadratic", "cubic")[fit.degree]
+            lines = [f"{shift.agreeing} of {shift.found} known ions with a peak agree on an error of about {shift.ppm:+.0f} ppm."]
+            if not shift.convincing:
+                lines.append("⚠ Unrelated peaks could agree this well by chance. Check the list, or do not apply this.")
+            lines.append(f"The {curve} curve uses {fit.used} ions from m/z {fit.low:.1f} to {fit.high:.1f}. "
+                         "Outside that range the correction at its nearest end is used.")
+            if fit.expected_error is not None:
+                lines.append(f"Typical error left (RMS, each ion tested without itself): {fit.expected_error:.1f} ppm.")
+            summary.set("\n".join(lines))
+            for point in fit.points:
+                table.insert("", "end", values=(point.ion.name, f"{point.ion.mz:.4f}", f"{point.measured:.4f}",
+                                                f"{point.ppm:+.1f}", f"{point.residual:+.1f}", "Yes" if point.used else "No"))
+            for used, colour, label in ((True, "tab:blue", "Used"), (False, "tab:red", "Left out")):
+                points = [p for p in fit.points if p.used == used]
+                if points:
+                    axes.plot([p.measured for p in points], [p.ppm for p in points], "o", color=colour, label=label)
+            grid = np.linspace(min(p[0] for p in peaks), max(p[0] for p in peaks), 300)
+            axes.plot(grid, fit.error(grid), color="black", linewidth=1, label="Correction")
+            axes.set_xlabel("m/z")
+            axes.set_ylabel("Error (ppm)")
+            axes.legend()
+            figure.tight_layout()
+            canvas.draw_idle()
+
+        def use_set(event=None):
+            text.delete("1.0", tk.END)
+            text.insert("1.0", REFERENCE_SETS[chosen.get()][1])
+            find()
+
+        def apply():
+            if self.raw_peaks() != peaks:
+                messagebox.showerror("Error", "The spectrum changed. Open this window again.", parent=top)
+                return
+            if text.get("1.0", tk.END) != top.result_text:
+                find()  # The list was edited after the last fit
+            if not top.result:
+                return
+            self.set_calibration(top.result, peaks)
+            top.destroy()
+            self.plot_spectrum()
+            self.show_rows([])
+            self.update_status(f"Recalibrated on {self.calibration.used} known ions. The peaks in the text box stay as measured.")
+
+        def remove():
+            self.set_calibration(None)
+            top.destroy()
+            self.plot_spectrum()
+            self.show_rows([])
+            self.update_status("Recalibration removed.")
+
+        box.bind("<<ComboboxSelected>>", use_set)
+        ttk.Button(buttons, text="Fit", command=find).pack(fill="x", pady=1)
+        ttk.Button(buttons, text="Apply to Spectrum", command=apply).pack(fill="x", pady=1)
+        if self.calibration:
+            ttk.Button(buttons, text="Remove Recalibration", command=remove).pack(fill="x", pady=1)
+            ttk.Button(buttons, text="Save Recalibrated Peaks...", command=self.save_peaks).pack(fill="x", pady=1)
+        top.text, top.find, top.apply, top.remove, top.summary, top.table = text, find, apply, remove, summary, table
+        use_set()
+        return top
+
+    def save_peaks(self):
+        path = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV Files", "*.csv")])
+        if not path: return
+        try:
+            with open(path, "w", newline="", encoding="utf-8") as file:
+                writer = csv.writer(file)
+                writer.writerow(["m/z", "intensity"])
+                writer.writerows((f"{mz:.5f}", intensity) for mz, intensity in sorted(self.parse_input_spectrum()))
+        except OSError as e:
+            messagebox.showerror("Export Error", str(e))
+
+    # --- MASS ERROR CALCULATOR ---
+    def mass_error_window(self):
+        """Exact m/z and mass error for a list of ions, with the electron mass included."""
+        top = tk.Toplevel(self.root)
+        top.title("Mass Error Calculator")
+        top.geometry("950x650")
+        frame = ttk.Frame(top, padding=8)
+        frame.pack(fill="both", expand=True)
+        text = tk.Text(frame, height=12)
+        text.pack(fill="x")
+        text.insert("1.0", MASS_ERROR_HELP)
+        bar = ttk.Frame(frame)
+        bar.pack(fill="x", pady=5)
+        summary = tk.StringVar()
+        ttk.Label(frame, textvariable=summary, justify="left").pack(anchor="w", pady=5)
+        columns = (("name", "Name", 200), ("exact", "Exact m/z", 100), ("measured", "Measured m/z", 100),
+                   ("ppm", "Error (ppm)", 90), ("mda", "Error (mDa)", 90), ("note", "Note", 330))
+        table = self.make_table(frame, columns)
+
+        def calculate():
+            table.delete(*table.get_children())
+            ions, problems = read_ions(text.get("1.0", tk.END), measured=True)
+            errors = [mass_error(ion) for ion in ions]
+            for error in errors:
+                table.insert("", "end", values=(error.ion.name, f"{error.ion.mz:.5f}", f"{error.measured:.5f}",
+                                                f"{error.ppm:+.2f}", f"{error.mda:+.2f}", error.note))
+            lines = []
+            if errors:
+                for unit, values in (("ppm", [e.ppm for e in errors]), ("mDa", [e.mda for e in errors])):
+                    mean, spread, rms = summarise(values)
+                    lines.append(f"{unit}: mean {mean:+.2f}, RMS {rms:.2f}" +
+                                 (f", standard deviation {spread:.2f}" if spread is not None else "") + f" (n = {len(values)})")
+            summary.set("\n".join(lines + problems[:5]))
+
+        def save():
+            path = filedialog.asksaveasfilename(parent=top, defaultextension=".csv", filetypes=[("CSV Files", "*.csv")])
+            if not path: return
+            calculate()
+            try:
+                with open(path, "w", newline="", encoding="utf-8-sig") as file:
+                    writer = csv.writer(file)
+                    writer.writerow([heading for _, heading, _ in columns])
+                    writer.writerows(table.item(item, "values") for item in table.get_children())
+            except OSError as e:
+                messagebox.showerror("Export Error", str(e), parent=top)
+
+        ttk.Button(bar, text="Calculate", command=calculate).pack(side="left")
+        ttk.Button(bar, text="Export (.csv)", command=save).pack(side="left", padx=5)
+        calculate()
+        top.text, top.calculate, top.save, top.summary, top.table = text, calculate, save, summary, table
+        return top
+
+    @staticmethod
+    def make_table(parent, columns):
+        frame = ttk.Frame(parent)
+        frame.pack(fill="both", expand=True)
+        table = ttk.Treeview(frame, columns=[c[0] for c in columns], show="headings", height=8)
+        for key, heading, width in columns:
+            table.heading(key, text=heading)
+            table.column(key, width=width, stretch=key in ("name", "note"))
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=table.yview)
+        table.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        table.pack(side="left", fill="both", expand=True)
+        return table
 
     # --- LOCAL LIBRARY ---
     def compound_form(self, title, values, save):
@@ -644,7 +937,10 @@ class MassSpecApp:
             self.library.add({**record, "source": "User"}, json.dumps(peaks))
             self.update_status(f"Saved {record['name']} to the library.")
 
-        return self.compound_form("Add to Library", {"precursor_mz": peaks[0][0], "adduct": adduct}, save)
+        values = {"precursor_mz": round(peaks[0][0], 5), "adduct": adduct}
+        if self.calibration:
+            values["notes"] = f"Peaks recalibrated on {self.calibration.used} ions: {self.calibration.name}"
+        return self.compound_form("Add to Library", values, save)
 
     def search_local_db(self):
         """Search the most intense peak, with the selected adduct, in the library."""
@@ -662,7 +958,7 @@ class MassSpecApp:
         results = annotate(peaks, self.library, [ADDUCTS[self.adduct_var.get()]], tolerance,
                            min_relative_intensity=100, per_peak=50)
         matches = results.get(target_mz, [])
-        self.show_rows([self.match_row(rank, match) for rank, match in enumerate(matches, 1)])
+        self.show_rows([self.match_row(rank, match, self.raw_mzs()) for rank, match in enumerate(matches, 1)])
         self.update_status(f"{len(matches)} local matches for {target_mz:.4f}")
 
     def manage_library(self):
