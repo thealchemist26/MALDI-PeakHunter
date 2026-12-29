@@ -6,8 +6,8 @@ from pathlib import Path
 
 FOLDER = Path(__file__).resolve().parent
 sys.path.insert(0, str(FOLDER.parent))
-from peakhunter_calibration import REFERENCE_SETS, read_ions
-from peakhunter_core import ADDUCTS, isotope_pattern, monoisotopic_mass
+from msmatchview_calibration import REFERENCE_SETS, read_ions
+from msmatchview_core import ADDUCTS, isotope_pattern, monoisotopic_mass
 
 
 def mass_error(mz):

@@ -6,11 +6,11 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from peakhunter_calibration import (REFERENCE_SETS, calibrate, detect_shift, find_shift, flag_matrix, mass_error,
+from msmatchview_calibration import (REFERENCE_SETS, calibrate, detect_shift, find_shift, flag_matrix, mass_error,
                                     read_ion, read_ions, reference_sets_for, summarise)
-from peakhunter_core import (ADDUCTS, ELECTRON_MASS, Match, PeakList, Tolerance, annotate, isotope_score,
+from msmatchview_core import (ADDUCTS, ELECTRON_MASS, Match, PeakList, Tolerance, annotate, isotope_score,
                              parse_peaks)
-from peakhunter_library import Library
+from msmatchview_library import Library
 
 SKIN = "Skin and fingermark ions (+)"
 

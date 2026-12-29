@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import maldi_peakhunter as mp
-from peakhunter_calibration import IONISATION, REFERENCE_SETS, read_ions
-from peakhunter_core import ADDUCTS, Tolerance, isotope_pattern, monoisotopic_mass
+import msmatchview as mp
+from msmatchview_calibration import IONISATION, REFERENCE_SETS, read_ions
+from msmatchview_core import ADDUCTS, Tolerance, isotope_pattern, monoisotopic_mass
 
 NEUTRAL_MASS = 400.0
 
