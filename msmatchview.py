@@ -1,4 +1,4 @@
-"""MSMatchView v1.3.1: plot a mass spectrum and search its peaks in PubChem or a local library."""
+"""MSMatchView v1.3.2: plot a mass spectrum and search its peaks in PubChem or a local library."""
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import json
@@ -10,11 +10,14 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 import threading
 import sys
+import webbrowser
 import numpy as np
 
 from msmatchview_calibration import (IONISATION, MATRICES, REFERENCE_SETS, SEARCH_WINDOW, calibrate, detect_shift,
                                     flag_matrix, mass_error, read_ions, reference_sets_for, summarise)
 from msmatchview_core import ADDUCTS, Tolerance, adducts_for, annotate, parse_peaks
+from msmatchview_desktop import (DOWNLOAD_PAGE, FOLDER, HELP_PAGE, PACKAGED, check_for_update, library_path, self_test,
+                                 show_errors)
 from msmatchview_library import Library
 
 # --- IMAGE HANDLING (Pillow) ---
@@ -27,7 +30,7 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
 # --- CONFIGURATION ---
-__version__ = "1.3.1"
+__version__ = "1.3.2"
 MAX_CANDIDATES = 1000  # PubChem compounds ranked per search
 BATCH_SIZE = 200       # compounds requested at a time
 PUBCHEM_URL = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/monoisotopic_mass"
@@ -84,15 +87,19 @@ LIBRARY_FORM = (
 
 
 class MassSpecApp:
-    def __init__(self, root):
+    def __init__(self, root, library=None):
         self.root = root
         self.root.title(f"MSMatchView v{__version__}")
-        self.root.geometry("1500x950")
+        # Leave room for the taskbar on small screens
+        width, height = min(1500, root.winfo_screenwidth() - 20), min(950, root.winfo_screenheight() - 100)
+        self.root.geometry(f"{width}x{height}+5+5")
+        self.icon = tk.PhotoImage(master=root, file=FOLDER / "packaging" / "icon.png")
+        self.root.iconphoto(True, self.icon)
         
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.is_running = True
 
-        self.library = Library()
+        self.library = Library(library or library_path())
         self.manager = None
         self.importing = False
         self.setup_network_session()
@@ -110,6 +117,7 @@ class MassSpecApp:
         self.shift_checked = None     # Peaks and settings whose shared mass shift was already reported
 
         # --- GUI LAYOUT ---
+        self.make_menu()
         
         # Status bar, placed first so that the panels leave room for it
         self.status_var = tk.StringVar(value="Ready.")
@@ -253,6 +261,48 @@ class MassSpecApp:
         
         self.lbl_struct = tk.Label(self.frame_struct, text="Select a compound\nto view structure")
         self.lbl_struct.pack(expand=True)
+
+    # --- MENU AND EXAMPLE ---
+    def make_menu(self):
+        bar = tk.Menu(self.root)
+        file_menu, help_menu = tk.Menu(bar, tearoff=0), tk.Menu(bar, tearoff=0)
+        file_menu.add_command(label="Load Peak List...", command=self.load_peak_list)
+        file_menu.add_command(label="Manage Library...", command=self.manage_library)
+        file_menu.add_command(label="Export Results (.csv)...", command=self.export_csv)
+        file_menu.add_separator()
+        file_menu.add_command(label="Exit", command=self.on_close)
+        help_menu.add_command(label="Try the Example", command=self.try_example)
+        help_menu.add_command(label="Instructions", command=lambda: webbrowser.open(HELP_PAGE))
+        help_menu.add_command(label="Download Page", command=lambda: webbrowser.open(DOWNLOAD_PAGE))
+        help_menu.add_command(label="Where Is My Library?", command=lambda: messagebox.showinfo(
+            "Library", f"Your compounds are saved in:\n\n{self.library.path.resolve()}"))
+        help_menu.add_command(label="About", command=lambda: messagebox.showinfo(
+            "About", f"MSMatchView v{__version__} (beta)\n\nFree and open source, MIT licence."))
+        bar.add_cascade(label="File", menu=file_menu)
+        bar.add_cascade(label="Help", menu=help_menu)
+        self.root.config(menu=bar)
+
+    def try_example(self):
+        """The worked example from the README."""
+        if self.library_busy(): return
+        if messagebox.askokcancel("Try the example", (
+                "This opens a simulated fingermark spectrum in place of the current one, and adds 20 example "
+                "compounds to your library.\n\nWhen asked, choose Yes to recalibrate, then Apply to Spectrum. "
+                "Then click Annotate All Peaks.")):
+            self.load_example()
+            self.annotate_example()
+
+    def load_example(self):
+        self.library.import_file(FOLDER / "examples" / "example_compounds.csv")
+        self.refresh_manager()
+        self.ionisation_var.set("Thermal desorption")
+        self.apply_ionisation()
+        self.tolerance_var.set(5)
+        self.tol_unit.set("ppm")
+        self.open_peak_list(FOLDER / "examples" / "simulated_fingermark.csv")
+
+    def annotate_example(self):
+        self.start_annotation([ADDUCTS["[M+H]+"], ADDUCTS["[M+H-H2O]+"]])
 
     # --- IMAGE PREVIEW LOGIC ---
     def on_tree_select(self, event):
@@ -644,7 +694,9 @@ class MassSpecApp:
 
     def load_peak_list(self):
         path = filedialog.askopenfilename(filetypes=[("Peak lists", "*.csv *.txt *.tsv *.xy"), ("All files", "*.*")])
-        if not path: return
+        if path: self.open_peak_list(path)
+
+    def open_peak_list(self, path):
         try:
             with open(path, encoding="utf-8-sig", errors="replace") as file:
                 peaks = parse_peaks(file.read())
@@ -1040,7 +1092,7 @@ class MassSpecApp:
     def import_library(self):
         if self.library_busy(): return
         path = filedialog.askopenfilename(parent=self.manager, filetypes=[
-            ("Compound lists", "*.csv *.tsv *.txt *.sdf *.zip"), ("All files", "*.*")])
+            ("Compound lists and libraries", "*.csv *.tsv *.txt *.sdf *.zip *.db"), ("All files", "*.*")])
         if not path: return
         self.importing = True
         self.manager_status.set("Importing...")
@@ -1084,7 +1136,14 @@ class MassSpecApp:
         messagebox.showinfo("Success", f"{total} compounds exported to {path}", parent=self.manager)
 
 
-if __name__ == "__main__":
+def main():
+    if sys.argv[1:2] == ["--self-test"]:
+        sys.exit(self_test(MassSpecApp, sys.argv[2]))
     root = tk.Tk()
-    app = MassSpecApp(root)
+    if PACKAGED: show_errors(root)
+    check_for_update(MassSpecApp(root), __version__)
     root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
