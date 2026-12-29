@@ -1,10 +1,12 @@
-# 🧪 MALDI PeakHunter v1.3
+# 🧪 MSMatchView v1.3.1
+
+*Formerly MALDI PeakHunter.*
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?style=for-the-badge&logo=python&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey?style=for-the-badge)
 ![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)
 
-**MALDI PeakHunter** is a specialized, Python-based desktop application designed for mass spectrometry analysis. It streamlines the workflow of visualizing mass spectra, searching for compound identifications via PubChem, and managing a local spectral library.
+**MSMatchView** is a specialized, Python-based desktop application designed for mass spectrometry analysis, with settings for MALDI, DESI, ESI and thermal desorption data. It streamlines the workflow of visualizing mass spectra, searching for compound identifications via PubChem, and managing a local spectral library.
 
 It bridges the gap between raw `m/z` data and chemical identification, offering real-time structure fetching, adduct calculations, and instrument-specific tolerance settings.
 
@@ -12,11 +14,16 @@ It bridges the gap between raw `m/z` data and chemical identification, offering 
 
 ## 🎬 Demo
 
-![Demo of MALDI PeakHunter v1.3](docs/peakhunter-demo.gif)
+![Demo of MSMatchView](docs/msmatchview-demo.gif)
 
-*Recorded in v1.3 with a simulated spectrum. Try it yourself with the [worked example](#worked-example).*
+*Recorded with a simulated spectrum. Try it yourself with the [worked example](#worked-example).*
 
-## 🆕 What's new in v1.3
+## 🆕 What's new in v1.3.1
+
+* **New name.** MALDI PeakHunter is now MSMatchView, because it handles more than MALDI data. Start it with `python msmatchview.py`. Nothing else has changed.
+* **Your library is kept.** The software still uses `my_ms_library.db` in the folder you start it from. If you download MSMatchView into a new folder, copy that file there first.
+
+## What was new in v1.3
 
 **New**
 
@@ -36,7 +43,8 @@ It bridges the gap between raw `m/z` data and chemical identification, offering 
 
 | Version | File | Changes |
 | --- | --- | --- |
-| v1.3 | `maldi_peakhunter.py` | Listed above |
+| v1.3.1 | `msmatchview.py` | Renamed from MALDI PeakHunter to MSMatchView |
+| v1.3 | [`older_versions/v1.3`](older_versions/v1.3) | Recalibration, Mass Error Calculator, settings by ionisation method, matrix ion flags, and the fixes listed above |
 | v1.2 | [`older_versions/v1.2`](older_versions/v1.2) | Annotate All Peaks, negative mode, isotope check, library manager with CSV, TSV and SDF import. PubChem errors are no longer shown as "No matches found" |
 | v1.1 | [`older_versions/maldi_peakhunter_v1.1.py`](older_versions/maldi_peakhunter_v1.1.py) | Corrected the `[M+Na]+`, `[M+K]+` and `[M+NH4]+` masses (about 1.4 ppm at m/z 400), ranked up to 1,000 PubChem compounds instead of 40, added **Add to Local DB** |
 | v1.0 | [`older_versions/maldi_peakhunter_v1.0.py`](older_versions/maldi_peakhunter_v1.0.py) | First version (was `Code v1`) |
@@ -45,10 +53,10 @@ It bridges the gap between raw `m/z` data and chemical identification, offering 
 
 ```bash
 pip install -r requirements.txt
-python maldi_peakhunter.py
+python msmatchview.py
 ```
 
-Keep the `peakhunter_*.py` files in the same folder. On Linux you may also need `python3-tk`.
+Keep the `msmatchview_*.py` files in the same folder. On Linux you may also need `python3-tk`.
 
 **Annotate a peak list**
 

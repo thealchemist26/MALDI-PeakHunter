@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from peakhunter_core import (ADDUCTS, Tolerance, adducts_for, annotate, isotope_pattern, monoisotopic_mass,
+from msmatchview_core import (ADDUCTS, Tolerance, adducts_for, annotate, isotope_pattern, monoisotopic_mass,
                              parse_formula, parse_peaks)
-from peakhunter_library import Library
+from msmatchview_library import Library
 
 TOLERANCE = Tolerance(5, "ppm")
 POSITIVE = [ADDUCTS[name] for name in ("[M+H]+", "[M+Na]+", "[M+K]+")]
