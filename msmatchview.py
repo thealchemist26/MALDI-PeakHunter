@@ -1,4 +1,4 @@
-"""MSMatchView v1.3.2: plot a mass spectrum and search its peaks in PubChem or a local library."""
+"""MSMatchView v1.4: plot a mass spectrum and search its peaks online or in a local library."""
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import json
@@ -15,7 +15,8 @@ import numpy as np
 
 from msmatchview_calibration import (IONISATION, MATRICES, REFERENCE_SETS, SEARCH_WINDOW, calibrate, detect_shift,
                                     flag_matrix, mass_error, read_ions, reference_sets_for, summarise)
-from msmatchview_core import ADDUCTS, Tolerance, adducts_for, annotate, parse_peaks
+from msmatchview_core import ADDUCTS, Tolerance, adducts_for, annotate, chance_matches, ion_formula, parse_peaks
+from msmatchview_databases import DATABASES, Cancelled, add_database, search_lipid_maps
 from msmatchview_desktop import (DOWNLOAD_PAGE, FOLDER, HELP_PAGE, PACKAGED, check_for_update, library_path, self_test,
                                  show_errors)
 from msmatchview_library import Library
@@ -30,7 +31,7 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
 # --- CONFIGURATION ---
-__version__ = "1.3.2"
+__version__ = "1.4"
 MAX_CANDIDATES = 1000  # PubChem compounds ranked per search
 BATCH_SIZE = 200       # compounds requested at a time
 PUBCHEM_URL = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/monoisotopic_mass"
@@ -62,13 +63,19 @@ CLASS_KEYWORDS = {
     "Drugs": ["fen", "vir", "ine", "ol", "mab", "ib", "tin"]
 }
 
+# What a click on a peak searches
+PUBCHEM, LIPID_MAPS, MY_LIBRARY = "PubChem", "LIPID MAPS online", "My library"
+
+PUBCHEM_PROPERTIES = "MolecularFormula,Title,MonoisotopicMass,LiteratureCount,Charge,IsotopeAtomCount,CovalentUnitCount"
+PUBCHEM_ROWS = 20  # Shown without a ppm limit
+
 # Result table: column, heading, width. The last one is not shown.
 RESULT_COLUMNS = (
     ("rank", "Rank", 45), ("source", "Source", 65), ("name", "Name", 260), ("formula", "Formula", 105),
     ("adduct", "Adduct", 85), ("mz", "Observed m/z", 95), ("raw", "Before recal.", 95),
     ("ppm", "Error (ppm)", 80),
     ("isotopes", "Isotopes (%)", 80), ("score", "Score", 50), ("support", "Other adducts", 120),
-    ("cls", "Class", 120), ("note", "Note", 200), ("identifier", "ID", 0),
+    ("papers", "Papers", 65), ("cls", "Class", 120), ("note", "Note", 200), ("identifier", "ID", 0),
 )
 
 NO_MATRIX = "None or other"
@@ -100,7 +107,8 @@ class MassSpecApp:
         self.is_running = True
 
         self.library = Library(library or library_path())
-        self.manager = None
+        self.manager = self.databases = None
+        self.cancel_import = None     # True stops a download, None means there is none
         self.importing = False
         self.setup_network_session()
         
@@ -114,6 +122,7 @@ class MassSpecApp:
         self.result_rows = []
         self.calibration = None       # Applies only to the peaks in calibrated_peaks
         self.calibrated_peaks = None
+        self.unused_sources = set()   # Lists of compounds left out of the last annotation
         self.shift_checked = None     # Peaks and settings whose shared mass shift was already reported
 
         # --- GUI LAYOUT ---
@@ -219,6 +228,13 @@ class MassSpecApp:
         self.frame_plot = ttk.LabelFrame(self.pan_right, text="Interactive Mass Spectrum")
         self.frame_plot.pack(side="top", fill="both", expand=True)
         
+        self.click_var = tk.StringVar(value=PUBCHEM)
+        row = ttk.Frame(self.frame_plot)
+        row.pack(side="top", anchor="w", padx=5)
+        ttk.Label(row, text="Click a peak to search:").pack(side="left")
+        for choice in (PUBCHEM, LIPID_MAPS, MY_LIBRARY):
+            ttk.Radiobutton(row, text=choice, value=choice, variable=self.click_var).pack(side="left", padx=5)
+
         self.fig = Figure(figsize=(5, 3), dpi=100)
         self.ax = self.fig.add_subplot(111)
         self.canvas = FigureCanvasTkAgg(self.fig, master=self.frame_plot)
@@ -234,6 +250,8 @@ class MassSpecApp:
         self.frame_bottom.pack(side="bottom", fill="both", expand=True, pady=5)
         
         # 5a. Results Table
+        self.chance_var = tk.StringVar()
+        self.lbl_chance = ttk.Label(self.frame_bottom, textvariable=self.chance_var, justify="left")
         self.frame_table = ttk.Frame(self.frame_bottom)
         
         self.tree = ttk.Treeview(self.frame_table, columns=[c[0] for c in RESULT_COLUMNS], show='headings', height=8)
@@ -271,6 +289,7 @@ class MassSpecApp:
         file_menu, help_menu = tk.Menu(bar, tearoff=0), tk.Menu(bar, tearoff=0)
         file_menu.add_command(label="Load Peak List...", command=self.load_peak_list)
         file_menu.add_command(label="Manage Library...", command=self.manage_library)
+        file_menu.add_command(label="Get Databases...", command=self.database_window)
         file_menu.add_command(label="Export Results (.csv)...", command=self.export_csv)
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.on_close)
@@ -426,9 +445,46 @@ class MassSpecApp:
                 selected_mz = self.mzs_array[ind]
                 # Reset Search
                 self.update_status(f"Selected m/z: {selected_mz:.4f}. Searching...")
-                self.start_search_thread(selected_mz)
+                self.search_peak(float(selected_mz))
 
     # --- SEARCH LOGIC (UNFROZEN) ---
+    def search_peak(self, mz):
+        """Search one peak in the place chosen above the plot."""
+        try:
+            tolerance = self.get_tolerance()
+        except (tk.TclError, ValueError):
+            messagebox.showerror("Error", "The tolerance must be a number above 0.")
+            return
+        polarity = "Positive" if ADDUCTS[self.adduct_var.get()].charge > 0 else "Negative"
+        if self.recalibrate_first(self.raw_peaks(), tolerance, polarity, self.root):
+            return
+        choice = self.click_var.get()
+        if choice == PUBCHEM:
+            self.start_search_thread(mz)
+        elif choice == MY_LIBRARY:
+            self.search_library_for(mz, list(zip(self.mzs_array.tolist(), self.ints_array.tolist())))
+        else:
+            self.start_lipid_search(mz, tolerance)
+
+    def start_lipid_search(self, mz, tolerance):
+        self.latest_search_id = time.time()
+        self.update_status(f"Searching LIPID MAPS for {mz:.4f}...")
+        peaks = list(zip(self.mzs_array.tolist(), self.ints_array.tolist()))
+        threading.Thread(target=self.run_lipid_search, daemon=True, args=(
+            mz, ADDUCTS[self.adduct_var.get()], tolerance, peaks, self.raw_mzs(), self.latest_search_id)).start()
+
+    def run_lipid_search(self, mz, adduct, tolerance, peaks, raw, search_id):
+        try:
+            matches = search_lipid_maps(self.session, mz, adduct, tolerance, peaks)
+        except Exception as e:
+            if search_id == self.latest_search_id:
+                self.safe_msg("LIPID MAPS", f"The search did not work.\n\n{e}", "error")
+                self.update_status("The LIPID MAPS search did not work.")
+            return
+        if search_id != self.latest_search_id: return
+        self.safe_gui_call(self.show_rows, [self.match_row(rank, match, raw) for rank, match in enumerate(matches, 1)])
+        self.update_status(f"{len(matches)} lipid formula{"" if len(matches) == 1 else "s"} for {mz:.4f} as {adduct.name} in LIPID MAPS")
+
     def start_search_thread(self, target_mz):
         """Read the settings here, because only the main thread may use the widgets."""
         try:
@@ -484,14 +540,19 @@ class MassSpecApp:
                 if start: time.sleep(0.25)  # Stay under PubChem's limit of 5 requests a second
                 self.update_status(f"Checking compounds {start + 1}-{min(start + BATCH_SIZE, len(candidates))} of {len(candidates)}...")
                 cid_str = ",".join(map(str, candidates[start:start + BATCH_SIZE]))
-                url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/{cid_str}/property/MolecularFormula,Title,MonoisotopicMass/JSON"
+                url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/{cid_str}/property/{PUBCHEM_PROPERTIES}/JSON"
                 resp = self.session.get(url, timeout=30)
                 if search_id != self.latest_search_id: return
                 resp.raise_for_status()
                 props.extend(resp.json().get('PropertyTable', {}).get('Properties', []))
 
             ranked = []
+            # A salt, a labelled compound or an ion does not form these adducts. [M]+ can also be an ion such as choline.
+            charges = (0, 1) if adduct.name == "[M]+" else (0,)
             for prop in props:
+                if (prop.get("Charge", 0) not in charges or prop.get("IsotopeAtomCount", 0)
+                        or prop.get("CovalentUnitCount", 1) != 1):
+                    continue
                 try:
                     calculated = adduct.mz(float(prop["MonoisotopicMass"]))
                 except (KeyError, ValueError):
@@ -504,19 +565,22 @@ class MassSpecApp:
                     "source": "PubChem", "name": name, "formula": prop.get("MolecularFormula", "?"),
                     "adduct": adduct.name, "mz": f"{target_mz:.4f}", "raw": (raw or {}).get(target_mz, ""),
                     "error": (target_mz - calculated) / calculated * 1e6,
-                    "cls": matched or "", "identifier": prop.get("CID", "")})
-            ranked.sort(key=lambda row: abs(row["error"]))
+                    "papers": prop.get("LiteratureCount") or 0, "cls": matched or "", "identifier": prop.get("CID", "")})
+            # Every candidate is within the tolerance and most share a formula, so the error cannot order them well.
+            # The compounds with the most papers are the likelier ones to be in a sample.
+            ranked.sort(key=lambda row: (-row["papers"], abs(row["error"])))
             if ppm_limit is None:
-                shown = ranked[:5]
+                shown = ranked[:PUBCHEM_ROWS]
             else:
                 shown = [row for row in ranked if abs(row["error"]) <= ppm_limit]
             for rank, row in enumerate(shown, 1):
                 row["rank"] = rank
+                row["papers"] = f"{row['papers']:,}"
                 row["ppm"] = f"{row['error']:+.2f}"
 
             if search_id == self.latest_search_id:
                 self.safe_gui_call(self.show_rows, shown)
-                status = f"Showing {len(shown)} of {len(ranked)} matches for {target_mz:.4f} as {adduct.name}"
+                status = f"Showing {len(shown)} of {len(ranked)} matches for {target_mz:.4f} as {adduct.name}, the most published first"
                 if len(cids) > len(candidates):
                     status += f" (first {len(candidates)} of {len(cids)} PubChem compounds checked; use a smaller tolerance to check them all)"
                 self.update_status(status)
@@ -524,8 +588,13 @@ class MassSpecApp:
         except Exception as e:
             self.safe_msg("Error", str(e), "error")
 
-    def show_rows(self, rows):
-        """Fill the result table. Call on the main thread."""
+    def show_rows(self, rows, chance=""):
+        """Fill the result table, with a line about chance matches above it. Call on the main thread."""
+        self.chance_var.set(chance)
+        if chance:
+            self.lbl_chance.pack(side="top", anchor="w", before=self.frame_struct)
+        else:
+            self.lbl_chance.pack_forget()
         self.tree.delete(*self.tree.get_children())
         self.result_rows = rows
         for row in rows:
@@ -572,6 +641,17 @@ class MassSpecApp:
         adduct_frame.pack(fill="x", pady=8)
         list_adducts()
 
+        sources = self.library.sources()
+        chosen_sources = {name: tk.BooleanVar(value=name not in self.unused_sources) for name in sources}
+        if len(sources) > 1:
+            source_frame = ttk.LabelFrame(frame, text="Compounds to search (fewer give fewer chance matches)")
+            source_frame.pack(fill="x", pady=(0, 8))
+            for name, total in list(sources.items())[:12]:
+                ttk.Checkbutton(source_frame, text=f"{name or 'No source given'} ({total:,})",
+                                variable=chosen_sources[name]).pack(anchor="w", padx=5)
+            if len(sources) > 12:
+                ttk.Label(source_frame, text=f"and {len(sources) - 12} smaller lists").pack(anchor="w", padx=5)
+
         use_isotopes = tk.BooleanVar(value=True)
         ttk.Checkbutton(frame, text="Compare isotope peaks (turn off for a deisotoped list)",
                         variable=use_isotopes).pack(anchor="w")
@@ -590,15 +670,21 @@ class MassSpecApp:
             except tk.TclError:
                 messagebox.showerror("Error", "The options must be numbers.", parent=top)
                 return
+            searched = [name for name, on in chosen_sources.items() if on.get()]
             if not adducts:
                 messagebox.showerror("Error", "Choose at least one adduct.", parent=top)
-            elif self.start_annotation(adducts, *options, parent=top):
+                return
+            if sources and not searched:
+                messagebox.showerror("Error", "Choose at least one list of compounds.", parent=top)
+                return
+            self.unused_sources = set(sources) - set(searched)
+            if self.start_annotation(adducts, *options, sources=searched, parent=top):
                 top.destroy()
 
         ttk.Button(frame, text="Annotate", command=start).pack(fill="x", pady=(8, 0))
 
-    def start_annotation(self, adducts, use_isotopes=True, minimum=0.0, per_peak=5, parent=None):
-        """Messages appear in front of `parent`."""
+    def start_annotation(self, adducts, use_isotopes=True, minimum=0.0, per_peak=5, sources=None, parent=None):
+        """`sources` limits the compounds that are searched. Messages appear in front of `parent`."""
         parent = parent or self.root
         if self.library_busy(): return False
         peaks = self.parse_input_spectrum()
@@ -606,7 +692,8 @@ class MassSpecApp:
             messagebox.showerror("Error", "No peaks to annotate.", parent=parent)
             return False
         if not self.library.count():
-            messagebox.showinfo("Library is empty", "Import or add compounds with Manage Library first.", parent=parent)
+            messagebox.showinfo("Library is empty", (
+                "Choose File > Get Databases to add compounds, or import your own list in Manage Library."), parent=parent)
             return False
         try:
             tolerance = self.get_tolerance()
@@ -621,13 +708,17 @@ class MassSpecApp:
         self.latest_search_id = time.time()
         self.update_status(f"Annotating {len(peaks)} peaks...")
         threading.Thread(target=self.run_annotation, daemon=True, args=(
-            peaks, adducts, tolerance, use_isotopes, minimum, per_peak, matrix, self.raw_mzs(),
+            peaks, adducts, tolerance, use_isotopes, minimum, per_peak, matrix, sources, self.raw_mzs(),
             self.latest_search_id)).start()
         return True
 
-    def run_annotation(self, peaks, adducts, tolerance, use_isotopes, minimum, per_peak, matrix, raw, search_id):
+    def run_annotation(self, peaks, adducts, tolerance, use_isotopes, minimum, per_peak, matrix, sources, raw, search_id):
         try:
-            results = annotate(peaks, self.library, adducts, tolerance, use_isotopes, minimum, per_peak)
+            library = self.library.only(self.library.sources() if sources is None else sources)
+            results = annotate(peaks, library, adducts, tolerance, use_isotopes, minimum, per_peak)
+            strongest = max(intensity for _, intensity in peaks)
+            searched = [mz for mz, intensity in peaks if intensity >= strongest * minimum / 100]
+            chance = self.chance_text(chance_matches(searched, library, adducts, tolerance), len(results), len(searched))
             if matrix:
                 flag_matrix(results, *matrix, tolerance)
         except Exception as e:
@@ -635,8 +726,24 @@ class MassSpecApp:
             return
         if search_id != self.latest_search_id: return
         rows = [self.match_row(rank, match, raw) for mz in sorted(results) for rank, match in enumerate(results[mz], 1)]
-        self.safe_gui_call(self.show_rows, rows)
-        self.update_status(f"{len(results)} of {len(peaks)} peaks have library matches.")
+        self.safe_gui_call(self.show_rows, rows, chance)
+        self.update_status(f"{len(results)} of {len(searched)} peaks have library matches.")
+
+    @staticmethod
+    def chance_text(estimate, matched, searched):
+        """`estimate` comes from chance_matches."""
+        if not matched:
+            return ""
+        if estimate is None:
+            return ("The tolerance is too wide to estimate chance matches, so expect many. "
+                    "Recalibrate, then use 5 ppm or less if your instrument allows it.")
+        def number(value):
+            return f"{value:.0f}" if value >= 1 or not value else "under 1"
+        lines = [f"{matched} of {searched} peaks match. About {number(estimate[None][1])} would match by chance."]
+        adducts = [f"{name} {found} ({number(expected)})" for name, (found, expected) in estimate.items() if name and found]
+        if len(adducts) > 1:
+            lines.append("Matches by adduct, with the number expected by chance: " + ",  ".join(adducts))
+        return "\n".join(lines)
 
     # --- BOILERPLATE HELPERS ---
     def setup_network_session(self):
@@ -962,6 +1069,8 @@ class MassSpecApp:
             else:
                 entry = ttk.Entry(top, width=40)
             value = values[field] if field in values.keys() else None
+            if field == "formula" and "charge" in values.keys():
+                value = ion_formula(value, values["charge"])
             entry.insert(0, "" if value is None else str(value))
             entry.grid(row=index, column=1, padx=8, pady=2)
             entries[field] = entry
@@ -1001,19 +1110,20 @@ class MassSpecApp:
 
     def search_local_db(self):
         """Search the most intense peak, with the selected adduct, in the library."""
-        if self.library_busy(): return
         peaks = self.parse_input_spectrum()
-        if not peaks: return
+        if peaks: self.search_library_for(peaks[0][0], peaks)
+
+    def search_library_for(self, target_mz, peaks):
+        if self.library_busy(): return
         try:
             tolerance = self.get_tolerance()
         except (tk.TclError, ValueError):
             messagebox.showerror("Error", "The tolerance must be a number above 0.")
             return
         self.latest_search_id = time.time()
-        target_mz = peaks[0][0]
         # The other peaks stay in the list so that the isotopes can be compared.
-        results = annotate(peaks, self.library, [ADDUCTS[self.adduct_var.get()]], tolerance,
-                           min_relative_intensity=100, per_peak=50)
+        results = annotate(peaks, self.library, [ADDUCTS[self.adduct_var.get()]], tolerance, per_peak=50,
+                           only=target_mz)
         matches = results.get(target_mz, [])
         self.show_rows([self.match_row(rank, match, self.raw_mzs()) for rank, match in enumerate(matches, 1)])
         self.update_status(f"{len(matches)} local matches for {target_mz:.4f}")
@@ -1037,7 +1147,7 @@ class MassSpecApp:
         self.manager_buttons = {}
         for text, command in (("Export...", self.export_library), ("Import...", self.import_library),
                               ("Delete", self.delete_compounds), ("Edit", self.edit_compound),
-                              ("Add", self.add_compound)):
+                              ("Add", self.add_compound), ("Get Databases...", self.database_window)):
             button = self.manager_buttons[text] = ttk.Button(bar, text=text, command=command)
             button.pack(side="right", padx=2)
         self.manager_status = tk.StringVar()
@@ -1067,6 +1177,7 @@ class MassSpecApp:
             values = [row[key] if row[key] is not None else "" for key in table["columns"]]
             for index in (2, 3):
                 if values[index] != "": values[index] = f"{values[index]:.5f}"
+            values[1] = ion_formula(row["formula"], row["charge"])
             table.insert("", "end", iid=str(row["id"]), values=values)
         self.manager_status.set(f"Showing {len(rows)} of {self.library.count()} compounds.")
 
@@ -1114,16 +1225,122 @@ class MassSpecApp:
     def finish_import(self, result):
         self.importing = False
         self.refresh_manager()
+        self.refresh_databases()
         if result:
             text = f"{result.added} added, {result.duplicates} already in the library, {result.skipped} skipped."
             if result.reasons:
                 text += "\n\nFirst skipped records:\n" + "\n".join(result.reasons)
             messagebox.showinfo("Import finished", text)
 
+    # --- DATABASES ---
+    def database_window(self):
+        """Download compound databases into the library, or remove them."""
+        if self.databases and self.databases.winfo_exists():
+            self.databases.lift()
+            return self.databases
+        top = self.databases = tk.Toplevel(self.root)
+        top.title("Get Databases")
+        frame = ttk.Frame(top, padding=10)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(0, weight=1)
+        ttk.Label(frame, wraplength=640, justify="left", text=(
+            "Add the lists that fit your samples. A large list also gives more matches by chance. "
+            "They are saved in your library, so searching them needs no internet.")).grid(
+            row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        top.states, top.add_buttons, top.remove_buttons = {}, {}, {}
+        for index, database in enumerate(DATABASES, 1):
+            box = ttk.Frame(frame)
+            box.grid(row=index, column=0, sticky="w", pady=6)
+            ttk.Label(box, text=database.title, font=("TkDefaultFont", 10, "bold")).pack(anchor="w")
+            ttk.Label(box, text=database.holds, wraplength=480, justify="left").pack(anchor="w")
+            link = ttk.Label(box, text=f"Licence: {database.terms}. More about it", foreground="#1a5fb4", cursor="hand2")
+            link.pack(anchor="w")
+            link.bind("<Button-1>", lambda event, page=database.page: webbrowser.open(page))
+            top.states[database.source] = tk.StringVar()
+            ttk.Label(box, textvariable=top.states[database.source]).pack(anchor="w")
+            add = top.add_buttons[database.source] = ttk.Button(
+                frame, command=lambda d=database: self.start_database(d))
+            add.grid(row=index, column=1, padx=4)
+            remove = top.remove_buttons[database.source] = ttk.Button(
+                frame, text="Remove", command=lambda d=database: self.remove_database(d))
+            remove.grid(row=index, column=2)
+        top.status = tk.StringVar()
+        row = ttk.Frame(frame)
+        row.grid(row=len(DATABASES) + 1, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        ttk.Label(row, textvariable=top.status).pack(side="left")
+        top.cancel = ttk.Button(row, text="Cancel", command=lambda: setattr(self, "cancel_import", True))
+        self.refresh_databases()
+        return top
+
+    def refresh_databases(self):
+        top = self.databases
+        if not (top and top.winfo_exists()): return
+        if self.importing:
+            for button in (*top.add_buttons.values(), *top.remove_buttons.values()):
+                button.config(state="disabled")
+            if self.cancel_import is not None: top.cancel.pack(side="right")
+            return
+        top.cancel.pack_forget()
+        totals, versions = self.library.sources(), self.library.versions()
+        for source, state in top.states.items():
+            total = totals.get(source, 0)
+            version, added = versions.get(source, ("", ""))
+            details = ", ".join(part for part in (version, f"added {added}" if added else "") if part)
+            state.set(f"✓ In your library: {total:,} compounds" + (f" ({details})" if details else "") if total else "")
+            top.add_buttons[source].config(text="Update" if total else "Add", state="normal")
+            top.remove_buttons[source].config(state="normal" if total else "disabled")
+
+    def start_database(self, database):
+        if self.library_busy(): return
+        self.importing, self.cancel_import = True, False
+        self.refresh_databases()
+        self.show_progress(f"Starting {database.title}...")
+        threading.Thread(target=self.run_database, args=(database,), daemon=True).start()
+
+    def show_progress(self, text):
+        if self.databases and self.databases.winfo_exists(): self.databases.status.set(text)
+        self.status_var.set(text)
+
+    def run_database(self, database):
+        def progress(text):
+            if self.cancel_import:
+                raise Cancelled
+            self.safe_gui_call(self.show_progress, text)
+        try:
+            result = add_database(database, self.library, self.session, progress)
+        except Cancelled:
+            self.safe_gui_call(self.finish_database, "Cancelled. Nothing was added.")
+        except Exception as e:
+            self.safe_gui_call(self.finish_database, f"{database.title} was not added.")
+            self.safe_msg(database.title, f"Nothing was added. Check your internet connection and try again.\n\n{e}", "error")
+        else:
+            text = f"{database.title}: {result.added:,} compounds added"
+            if result.duplicates: text += f", {result.duplicates:,} already there"
+            if result.skipped: text += f", {result.skipped:,} without a usable formula skipped"
+            self.safe_gui_call(self.finish_database, text + ".")
+
+    def finish_database(self, text):
+        self.importing, self.cancel_import = False, None
+        self.show_progress(text)
+        self.refresh_databases()
+        self.refresh_manager()
+
+    def remove_database(self, database):
+        if self.library_busy(): return
+        total = self.library.sources().get(database.source, 0)
+        if not messagebox.askyesno("Remove", (
+                f"Remove all {total:,} {database.source} compounds from your library? "
+                "Changes you made to them are lost. Your other compounds stay."), parent=self.databases):
+            return
+        self.library.delete_source(database.source)
+        self.show_progress(f"{database.title} removed.")
+        self.refresh_databases()
+        self.refresh_manager()
+
     def library_busy(self):
         """An import locks the library. Using it then would freeze the window, so say so instead."""
         if self.importing:
-            messagebox.showinfo("Import running", "Please wait for the library import to finish.")
+            messagebox.showinfo("Import running", "Please wait until the compounds have been added.")
         return self.importing
 
     def export_library(self):
