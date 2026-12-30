@@ -1,0 +1,10 @@
+name: PubChem check
+on: {push: {branches: [claude/tmp-pubchem-check]}}
+permissions: {contents: read}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q requests numpy && python probe.py both
