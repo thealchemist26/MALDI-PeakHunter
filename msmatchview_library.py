@@ -2,20 +2,22 @@
 import csv
 import io
 import math
+import re
 import shutil
 import sqlite3
 import tempfile
 import threading
 import zipfile
+from datetime import date
 from pathlib import Path
 
-from msmatchview_core import monoisotopic_mass
+from msmatchview_core import ion_name, ELECTRON_MASS, monoisotopic_mass
 
 FIELDS = ("name", "abbreviation", "formula", "mono_mass", "compound_class", "adduct", "precursor_mz",
-          "collision_energy", "external_id", "source", "smiles", "inchikey", "notes")
-ADDED_IN_V1_2 = {"mono_mass": "REAL", "abbreviation": "TEXT", "compound_class": "TEXT", "adduct": "TEXT",
-                 "external_id": "TEXT", "source": "TEXT", "smiles": "TEXT", "inchikey": "TEXT", "notes": "TEXT"}
-SCHEMA_VERSION = 2
+          "collision_energy", "external_id", "source", "smiles", "inchikey", "notes", "charge")
+ADDED_COLUMNS = {"mono_mass": "REAL", "abbreviation": "TEXT", "compound_class": "TEXT", "adduct": "TEXT",
+                 "external_id": "TEXT", "source": "TEXT", "smiles": "TEXT", "inchikey": "TEXT", "notes": "TEXT", "charge": "INTEGER"}
+SCHEMA_VERSION = 3
 
 # Column and SDF field names, in order of preference, compared without case, spaces or punctuation.
 ALIASES = {
@@ -33,6 +35,7 @@ ALIASES = {
     "smiles": ("smiles",),
     "inchikey": ("inchikey",),
     "notes": ("notes", "comment"),
+    "charge": ("charge",),
 }
 
 
@@ -63,8 +66,21 @@ def clean_record(record):
             raise ValueError(f"{clean[field]!r} is not a number") from None
         if clean[field] is not None and not (math.isfinite(clean[field]) and clean[field] > 0):
             raise ValueError("masses must be above 0")
+    try:
+        charge = int(float(clean["charge"] or 0))
+    except ValueError:
+        raise ValueError(f"{clean['charge']!r} is not a charge") from None
+    written = re.fullmatch(r"(.*[A-Za-z\d)\]])([+-])(\d*)", clean["formula"])  # Such as C5H14NO+ or C10H22N2+2
+    if written:
+        clean["formula"], charge = written[1], int(written[2] + (written[3] or "1"))
+    clean["charge"] = charge or None
     if clean["formula"]:
         clean["mono_mass"] = monoisotopic_mass(clean["formula"])
+    if charge:  # An ion with a fixed charge is found at its own m/z only, not with adducts
+        if not clean["formula"]:
+            raise ValueError("an ion needs a formula")
+        clean["precursor_mz"] = (clean["mono_mass"] - charge * ELECTRON_MASS) / abs(charge)
+        clean["adduct"] = ion_name(charge)
     if clean["mono_mass"] is None and clean["precursor_mz"] is None:
         raise ValueError("no formula, mass or precursor m/z")
     return clean
@@ -83,6 +99,26 @@ def read_library(path):
             copy.close()
 
 
+def _from_sources(sources):
+    if sources is None:
+        return "", ()
+    return f" AND COALESCE(source, '') IN ({', '.join('?' * len(sources))})", tuple(sources)
+
+
+class Selection:
+    def __init__(self, library, sources):
+        self.library, self.sources = library, sources
+
+    def by_mass(self, low, high):
+        return self.library.by_mass(low, high, self.sources)
+
+    def by_precursor(self, low, high):
+        return self.library.by_precursor(low, high, self.sources)
+
+    def masses(self):
+        return self.library.masses(self.sources)
+
+
 class Library:
     def __init__(self, path="my_ms_library.db"):
         self.path = Path(path)
@@ -97,7 +133,7 @@ class Library:
     def _prepare(self):
         version = self.conn.execute("PRAGMA user_version").fetchone()[0]
         columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(compounds)")}
-        if columns and version < SCHEMA_VERSION:
+        if columns and version < 2:
             backup = self.path.with_name(self.path.stem + "_backup_before_v1.2" + self.path.suffix)
             if not backup.exists():
                 shutil.copy2(self.path, backup)
@@ -105,11 +141,12 @@ class Library:
             self.conn.execute(
                 "CREATE TABLE IF NOT EXISTS compounds (id INTEGER PRIMARY KEY, name TEXT, formula TEXT, "
                 "precursor_mz REAL, collision_energy TEXT, peaks_json TEXT)")
-            for column, kind in ADDED_IN_V1_2.items():
+            for column, kind in ADDED_COLUMNS.items():
                 if column not in columns:
                     self.conn.execute(f"ALTER TABLE compounds ADD COLUMN {column} {kind}")
             self.conn.execute("CREATE INDEX IF NOT EXISTS by_mass ON compounds (mono_mass)")
             self.conn.execute("CREATE INDEX IF NOT EXISTS by_precursor ON compounds (precursor_mz)")
+            self.conn.execute("CREATE TABLE IF NOT EXISTS sources (name TEXT PRIMARY KEY, version TEXT, added TEXT)")
             # Entries saved by v1.1 have a formula but no mass.
             for row in self.conn.execute(
                     "SELECT id, formula FROM compounds WHERE mono_mass IS NULL AND formula != ''").fetchall():
@@ -123,11 +160,45 @@ class Library:
             self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     # --- Search ---
-    def by_mass(self, low, high):
-        return self._all("SELECT * FROM compounds WHERE mono_mass BETWEEN ? AND ?", (low, high))
+    def by_mass(self, low, high, sources=None):
+        where, values = _from_sources(sources)
+        return self._all(f"SELECT * FROM compounds WHERE mono_mass BETWEEN ? AND ? AND charge IS NULL{where}",
+                         (low, high, *values))
 
-    def by_precursor(self, low, high):
-        return self._all("SELECT * FROM compounds WHERE precursor_mz BETWEEN ? AND ?", (low, high))
+    def by_precursor(self, low, high, sources=None):
+        where, values = _from_sources(sources)
+        return self._all(f"SELECT * FROM compounds WHERE precursor_mz BETWEEN ? AND ?{where}", (low, high, *values))
+
+    def masses(self, sources=None):
+        """(neutral mass, holds oxygen) for each formula, and the m/z of ions, to estimate chance matches."""
+        where, values = _from_sources(sources)
+        neutral = self._all("SELECT DISTINCT mono_mass, formula FROM compounds "
+                            f"WHERE mono_mass IS NOT NULL AND charge IS NULL{where}", values)
+        ions = self._all(f"SELECT DISTINCT precursor_mz, adduct FROM compounds WHERE precursor_mz IS NOT NULL{where}", values)
+        return ([(row["mono_mass"], bool(re.search("O(?![a-z])", row["formula"] or ""))) for row in neutral],
+                [(row["precursor_mz"], row["adduct"] or "") for row in ions])
+
+    def sources(self):
+        """{source: number of compounds}, the largest first."""
+        return {row["name"]: row["total"] for row in self._all(
+            "SELECT COALESCE(source, '') AS name, COUNT(*) AS total FROM compounds GROUP BY 1 ORDER BY 2 DESC")}
+
+    def versions(self):
+        """{source: (version, date added)} of the downloaded databases."""
+        return {row["name"]: (row["version"], row["added"]) for row in self._all("SELECT * FROM sources")}
+
+    def set_version(self, source, version):
+        with self.lock, self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO sources VALUES (?, ?, ?)", (source, version, date.today().isoformat()))
+
+    def delete_source(self, source):
+        with self.lock, self.conn:
+            self.conn.execute("DELETE FROM sources WHERE name = ?", (source,))
+            return self.conn.execute("DELETE FROM compounds WHERE COALESCE(source, '') = ?", (source,)).rowcount
+
+    def only(self, sources):
+        """The same library, limited to some sources. For `annotate`."""
+        return Selection(self, tuple(sources))
 
     def find(self, text="", limit=500):
         pattern = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -164,6 +235,8 @@ class Library:
         current = self.get(compound_id)
         merged = {field: current[field] for field in FIELDS}
         merged.update(record)
+        if current["charge"] and "formula" in record and "charge" not in record:
+            merged["charge"] = None  # The formula says whether it has a charge, as in C5H14NO+
         if "formula" in record and not record["formula"] and current["formula"] and "mono_mass" not in record:
             merged["mono_mass"] = None  # It came from the formula that was removed
         clean = clean_record(merged)
@@ -200,6 +273,10 @@ class Library:
         text = io.TextIOWrapper(binary, encoding="utf-8-sig", errors="replace", newline="")
         records = read_sdf(text) if filename.lower().endswith(".sdf") else read_table(text)
         return self._add_all(records, Path(filename).stem, progress)
+
+    def add_records(self, records, source, progress=None):
+        """Add compounds given as dictionaries of FIELDS. Those already in the library are not added twice."""
+        return self._add_all(records, source, progress)
 
     def _add_all(self, records, default_source, progress):
         result = ImportResult()

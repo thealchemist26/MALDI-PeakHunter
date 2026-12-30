@@ -5,6 +5,8 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from functools import lru_cache
 
+import numpy as np
+
 from msmatchview_isotopes import ISOTOPES
 
 ELECTRON_MASS = 0.000548579909
@@ -104,6 +106,18 @@ ADDUCTS = {adduct.name: adduct for adduct in (
     Adduct("[2M-H]-", "", "H", charge=-1, molecules=2),
     Adduct("Neutral (M)", charge=0),
 )}
+
+
+def ion_name(charge):
+    """[M]+, [M]2+ or [M]- for an ion with a fixed charge."""
+    return f"[M]{abs(charge) if abs(charge) > 1 else ''}{'+' if charge > 0 else '-'}"
+
+
+def ion_formula(formula, charge):
+    """C5H14NO+ for choline. Without a charge, the formula as it is."""
+    if not charge:
+        return formula or ""
+    return f"{formula}{'+' if charge > 0 else '-'}{abs(charge) if abs(charge) > 1 else ''}"
 
 
 def adducts_for(polarity):
@@ -248,17 +262,18 @@ def match_score(match, tolerance):
     return 100 * (mass if match.isotopes is None else (mass + match.isotopes) / 2)
 
 
-def annotate(peaks, library, adducts, tolerance, use_isotopes=True, min_relative_intensity=0.0, per_peak=5):
+def annotate(peaks, library, adducts, tolerance, use_isotopes=True, min_relative_intensity=0.0, per_peak=5, only=None):
     """Search every peak against the library. Returns {peak m/z: [Match, ...]}, best match first.
 
-    Compounds with the same formula cannot be told apart by mass, so they share one Match.
+    Compounds with the same formula cannot be told apart by mass, so they share one Match. With `only`, just the
+    peak at that m/z is searched.
     """
     peaks = PeakList(peaks)
     strongest = max((i for _, i in peaks.peaks), default=0.0)
     names = {adduct.name for adduct in adducts}
     results, adducts_seen = {}, {}
     for mz, intensity in peaks.peaks:
-        if intensity < strongest * min_relative_intensity / 100:
+        if intensity < strongest * min_relative_intensity / 100 or only not in (None, mz):
             continue
         window = tolerance.at(mz)
         groups = {}  # (formula or compound, adduct): (calculated m/z, ion composition, charge, rows)
@@ -273,6 +288,11 @@ def annotate(peaks, library, adducts, tolerance, use_isotopes=True, min_relative
                 groups[key][3].append(row)
         for row in library.by_precursor(mz - window, mz + window):
             saved = row["adduct"] or ""
+            if row["charge"]:  # Such as choline: only at its own m/z, whichever adducts were chosen
+                if any(adduct.charge * row["charge"] > 0 for adduct in adducts):
+                    key = (ion_formula(row["formula"], row["charge"]), saved)
+                    groups.setdefault(key, (row["precursor_mz"], parse_formula(row["formula"]), row["charge"], []))[3].append(row)
+                continue
             if saved and saved not in names:
                 continue
             formula = row["formula"] or row["id"]
@@ -301,13 +321,54 @@ def annotate(peaks, library, adducts, tolerance, use_isotopes=True, min_relative
     return results
 
 
+# Shifts in Da for the chance estimate. They avoid the differences between common formulas,
+# such as CH4 for O (0.0364) and NH2 for O (0.0238), and those of 13C, 15N and 34S isotopes.
+CHANCE_SHIFTS = (-0.047, -0.043, -0.031, -0.029, -0.0175, 0.0175, 0.029, 0.031, 0.043, 0.047)
+
+
+def chance_matches(mzs, library, adducts, tolerance):
+    """How many of these peaks match the library, and how many would by chance.
+
+    All peaks are moved by a small mass that no longer fits their true formulas, and matched again. This is
+    repeated with ten shifts. Returns {None: (matching, by chance), adduct: (matching, by chance)...}, where None
+    stands for all adducts together, or returns None if the tolerance is so
+    wide that a moved peak could still reach its true formula.
+    """
+    mzs = np.sort(np.asarray(mzs, float))
+    if not len(mzs) or 2 * max(tolerance.at(float(np.median(mzs))), 0) > min(map(abs, CHANCE_SHIFTS)):
+        return None
+    neutral, ions = library.masses()
+    everything = np.sort([mass for mass, _ in neutral])
+    with_oxygen = np.sort([mass for mass, oxygen in neutral if oxygen])
+    names = {adduct.name for adduct in adducts}
+    signs = {adduct.charge > 0 for adduct in adducts}
+    own = np.sort([mz for mz, name in ions if name in names or not name or
+                   (name.startswith("[M]") and name.endswith(("+", "-")) and name.endswith("+") in signs)])
+    window = mzs * tolerance.value / 1e6 if tolerance.unit == "ppm" else np.full(len(mzs), tolerance.value)
+    counts = {name: [] for name in (None, *(adduct.name for adduct in adducts))}  # One number for each shift
+
+    def hits(masses, low, high):
+        return np.searchsorted(masses, high, "right") > np.searchsorted(masses, low, "left")
+
+    for shift in (0.0, *CHANCE_SHIFTS):
+        moved = mzs + shift
+        matched = hits(own, moved - window, moved + window)
+        for adduct in adducts:
+            masses = with_oxygen if "O" in adduct.loss else everything
+            found = hits(masses, adduct.neutral_mass(moved - window), adduct.neutral_mass(moved + window))
+            counts[adduct.name].append(int(found.sum()))
+            matched |= found
+        counts[None].append(int(matched.sum()))
+    return {name: (found[0], sum(found[1:]) / len(CHANCE_SHIFTS)) for name, found in counts.items()}
+
+
 def _group_match(rows, adduct, observed, calculated):
     """One Match for compounds of the same formula, named by their shared short name if they have one."""
     first = min(rows, key=lambda row: (len(row["name"]), row["name"].lower()))  # Common names are short
     short = {row["abbreviation"] for row in rows}
     name = short.pop() if len(rows) > 1 and len(short) == 1 and rows[0]["abbreviation"] else first["name"]
     others = sorted({row["name"] for row in rows} - {name})
-    return Match(name, first["formula"] or "", adduct, observed, calculated, isomers=tuple(others),
+    return Match(name, ion_formula(first["formula"], first["charge"]), adduct, observed, calculated, isomers=tuple(others),
                  compound_class=first["compound_class"] or "", identifier=first["external_id"] or "")
 
 

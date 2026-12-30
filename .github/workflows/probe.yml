@@ -7,4 +7,4 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: pip install -q requests numpy && python probe.py both
+      - run: sudo apt-get install -y -q xvfb python3-tk python3-venv >/dev/null; /usr/bin/python3 -m venv e; e/bin/pip install -q -r requirements.txt; xvfb-run -a e/bin/python probe.py
