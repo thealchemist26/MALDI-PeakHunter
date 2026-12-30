@@ -1,4 +1,4 @@
-# 🧪 MSMatchView v1.3.1
+# 🧪 MSMatchView v1.3.2 (beta)
 
 *Formerly MALDI PeakHunter.*
 
@@ -7,6 +7,28 @@
 ![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)
 
 **MSMatchView** is a specialized, Python-based desktop application designed for mass spectrometry analysis, with settings for MALDI, DESI, ESI and thermal desorption data. It streamlines the workflow of visualizing mass spectra, searching for compound identifications via PubChem, and managing a local spectral library.
+
+## Download for Windows
+
+### [Download MSMatchView (beta)](https://github.com/thealchemist26/MSMatchView/releases/latest/download/MSMatchView-Setup.exe)
+
+1. Open the downloaded file and follow the steps. You don't need Python or an administrator password.
+2. Open **MSMatchView** from the Start menu.
+3. No data to hand? Choose **Help > Try the Example** for a simulated fingermark spectrum.
+
+It needs 64-bit Windows 10 or 11. If you can't install software on your computer, download the [portable version](https://github.com/thealchemist26/MSMatchView/releases/latest/download/MSMatchView-portable.zip), unzip it and open `MSMatchView.exe`. On Mac or Linux, [run it with Python](#-getting-started).
+
+#### Windows warning
+
+Windows may say **"Windows protected your PC"**, because this app is new and is not signed yet. Click **More info**, then **Run anyway**. If there is no **Run anyway** button, your organisation or the Smart App Control setting in Windows 11 blocks unsigned apps. Ask your IT team, or [run it with Python](#-getting-started). Download MSMatchView only from this page.
+
+#### Good to know
+
+* **This is a beta.** Check important results, and please [report problems](https://github.com/thealchemist26/MSMatchView/issues).
+* **Your library** is kept in your own user folder (**Help > Where Is My Library?**), so updating or uninstalling does not remove it. To bring in a library from an earlier version, click **Manage Library**, then **Import**, and choose your old `my_ms_library.db`.
+* **Internet use:** when it opens, MSMatchView asks GitHub whether there is a newer version. PubChem searches send the mass you search for. Your spectra and library stay on your computer.
+
+---
 
 It bridges the gap between raw `m/z` data and chemical identification, offering real-time structure fetching, adduct calculations, and instrument-specific tolerance settings.
 
@@ -18,7 +40,22 @@ It bridges the gap between raw `m/z` data and chemical identification, offering 
 
 *Recorded with a simulated spectrum. Try it yourself with the [worked example](#worked-example).*
 
-## 🆕 What's new in v1.3.1
+## 🆕 What's new in v1.3.2
+
+**New**
+
+* **Windows download.** Install MSMatchView and open it from the Start menu, without Python.
+* **Update message.** When a newer version is out, a bar at the top of the window links to it.
+* **Try the Example**, in the new **Help** menu, opens a simulated spectrum and its compound list.
+* **Import another library.** **Manage Library > Import** now accepts a `my_ms_library.db` file, with its saved spectra.
+
+**Fixed**
+
+* The window and its left panel now fit a laptop screen.
+
+Matching and calculations have not changed.
+
+## What was new in v1.3.1
 
 * **New name.** MALDI PeakHunter is now MSMatchView, because it handles more than MALDI data. Start it with `python msmatchview.py`. Nothing else has changed.
 * **Your library is kept.** The software still uses `my_ms_library.db` in the folder you start it from. If you download MSMatchView into a new folder, copy that file there first.
@@ -43,13 +80,16 @@ It bridges the gap between raw `m/z` data and chemical identification, offering 
 
 | Version | File | Changes |
 | --- | --- | --- |
-| v1.3.1 | `msmatchview.py` | Renamed from MALDI PeakHunter to MSMatchView |
+| v1.3.2 | `msmatchview.py` | Windows download, update message, example in the Help menu, and import of another library |
+| v1.3.1 | [`older_versions/v1.3.1`](older_versions/v1.3.1) | Renamed from MALDI PeakHunter to MSMatchView |
 | v1.3 | [`older_versions/v1.3`](older_versions/v1.3) | Recalibration, Mass Error Calculator, settings by ionisation method, matrix ion flags, and the fixes listed above |
 | v1.2 | [`older_versions/v1.2`](older_versions/v1.2) | Annotate All Peaks, negative mode, isotope check, library manager with CSV, TSV and SDF import. PubChem errors are no longer shown as "No matches found" |
 | v1.1 | [`older_versions/maldi_peakhunter_v1.1.py`](older_versions/maldi_peakhunter_v1.1.py) | Corrected the `[M+Na]+`, `[M+K]+` and `[M+NH4]+` masses (about 1.4 ppm at m/z 400), ranked up to 1,000 PubChem compounds instead of 40, added **Add to Local DB** |
 | v1.0 | [`older_versions/maldi_peakhunter_v1.0.py`](older_versions/maldi_peakhunter_v1.0.py) | First version (was `Code v1`) |
 
 ## 🚀 Getting started
+
+On Windows, use the [download](#download-for-windows). To run MSMatchView with Python instead, on any system:
 
 ```bash
 pip install -r requirements.txt
@@ -202,3 +242,15 @@ graph TD
     H --> J[Select Result]
     J --> K[Fetch 2D Structure]
 ```
+
+---
+
+## 📦 Making a new download
+
+GitHub builds the Windows download, so there is nothing to do by hand:
+
+1. Change `__version__` in `msmatchview.py`, the title of this README, and add a "What's new" section for that version.
+2. Merge into `main`. GitHub runs the tests, packs the app, installs it and works through the example in the real window.
+3. If all of that passes, the new version appears under [Releases](https://github.com/thealchemist26/MSMatchView/releases), and the download link above gives the new one.
+
+The files are in [`packaging`](packaging) and [`.github/workflows`](.github/workflows).

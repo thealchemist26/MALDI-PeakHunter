@@ -1,2 +1,5 @@
 my_ms_library.db
 __pycache__/
+build/
+dist/
+self-test/

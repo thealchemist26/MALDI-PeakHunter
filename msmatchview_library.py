@@ -4,6 +4,7 @@ import io
 import math
 import shutil
 import sqlite3
+import tempfile
 import threading
 import zipfile
 from pathlib import Path
@@ -67,6 +68,19 @@ def clean_record(record):
     if clean["mono_mass"] is None and clean["precursor_mz"] is None:
         raise ValueError("no formula, mass or precursor m/z")
     return clean
+
+
+def read_library(path):
+    """Read the compounds and saved spectra of another library. The file itself is not changed."""
+    with open(path, "rb") as file:
+        if file.read(16) != b"SQLite format 3\0":
+            raise ValueError("This .db file is not a compound library")
+    with tempfile.TemporaryDirectory() as folder:
+        copy = Library(shutil.copy2(path, folder))  # Opening the copy upgrades libraries from v1.0 and v1.1
+        try:
+            return [dict(row) for row in copy._all("SELECT * FROM compounds")]
+        finally:
+            copy.close()
 
 
 class Library:
@@ -163,12 +177,14 @@ class Library:
 
     # --- Import and export ---
     def import_file(self, path, progress=None):
-        """Add the compounds in a CSV, TSV, TXT or SDF file, or in a zip that holds one of them.
+        """Add the compounds in a CSV, TSV, TXT or SDF file, in a zip that holds one of them, or in another library (.db).
 
         Records that cannot be used are skipped and counted. If the file cannot be read to its end,
         nothing is added.
         """
         path = Path(path)
+        if path.suffix.lower() == ".db":
+            return self._add_all(read_library(path), "User", progress)
         if path.suffix.lower() == ".zip":
             with zipfile.ZipFile(path) as archive:
                 names = [n for n in archive.namelist()
@@ -183,7 +199,9 @@ class Library:
     def _import(self, binary, filename, progress):
         text = io.TextIOWrapper(binary, encoding="utf-8-sig", errors="replace", newline="")
         records = read_sdf(text) if filename.lower().endswith(".sdf") else read_table(text)
-        default_source = Path(filename).stem
+        return self._add_all(records, Path(filename).stem, progress)
+
+    def _add_all(self, records, default_source, progress):
         result = ImportResult()
         with self.lock, self.conn:  # One transaction: an error undoes the whole import
             seen_ids, seen_names = set(), set()
@@ -198,7 +216,7 @@ class Library:
                     result.skip(number, error)
                     continue
                 if self._remember(clean, seen_ids, seen_names):
-                    self._insert(clean)
+                    self._insert(clean, record.get("peaks_json"))
                     result.added += 1
                 else:
                     result.duplicates += 1
