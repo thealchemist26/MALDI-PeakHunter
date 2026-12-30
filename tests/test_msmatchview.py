@@ -2,6 +2,7 @@
 
 Needs a display (on a headless Linux machine, use `xvfb-run`).
 """
+import gc
 import sys
 import time
 import tkinter as tk
@@ -49,6 +50,9 @@ class FakePubChem:
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
+    # Clear away the last test's window here. If a background thread of this test did it, Tk would make it wait
+    # a second for each widget variable, and the test would time out.
+    gc.collect()
     monkeypatch.chdir(tmp_path)
     errors = []
     monkeypatch.setattr(mp.messagebox, "showerror", lambda *args, **kwargs: errors.append(args))
