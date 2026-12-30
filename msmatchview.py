@@ -183,10 +183,13 @@ class MassSpecApp:
         
         # Classes
         self.class_vars = {}
-        for cls_name in CLASS_KEYWORDS:
+        classes = ttk.Frame(self.frame_filters)  # Two columns, so that the panel fits a laptop screen
+        classes.pack(fill="x", padx=5)
+        for index, cls_name in enumerate(CLASS_KEYWORDS):
             var = tk.BooleanVar(value=False)
             self.class_vars[cls_name] = var
-            ttk.Checkbutton(self.frame_filters, text=cls_name, variable=var).pack(anchor="w", padx=5)
+            ttk.Checkbutton(classes, text=cls_name, variable=var).grid(
+                row=index // 2, column=index % 2, sticky="w", padx=(0, 8))
 
         # 3. INPUT
         self.frame_input = ttk.LabelFrame(self.pan_left, text="Input Spectrum (as measured)")

@@ -51,7 +51,7 @@ It bridges the gap between raw `m/z` data and chemical identification, offering 
 
 **Fixed**
 
-* The window no longer opens larger than a small screen.
+* The window and its left panel now fit a laptop screen.
 
 Matching and calculations have not changed.
 
