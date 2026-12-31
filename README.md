@@ -1,4 +1,4 @@
-# 🧪 MSMatchView v1.3.2 (beta)
+# 🧪 MSMatchView v1.4 (beta)
 
 *Formerly MALDI PeakHunter.*
 
@@ -6,7 +6,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey?style=for-the-badge)
 ![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)
 
-**MSMatchView** is a specialized, Python-based desktop application designed for mass spectrometry analysis, with settings for MALDI, DESI, ESI and thermal desorption data. It streamlines the workflow of visualizing mass spectra, searching for compound identifications via PubChem, and managing a local spectral library.
+**MSMatchView** is a specialized, Python-based desktop application designed for mass spectrometry analysis, with settings for MALDI, DESI, ESI and thermal desorption data. It streamlines the workflow of visualizing mass spectra, searching PubChem, LIPID MAPS, ChEBI and ChEMBL for compounds that fit, and managing a local spectral library.
 
 ## Download for Windows
 
@@ -26,7 +26,7 @@ Windows may say **"Windows protected your PC"**, because this app is new and is 
 
 * **This is a beta.** Check important results, and please [report problems](https://github.com/thealchemist26/MSMatchView/issues).
 * **Your library** is kept in your own user folder (**Help > Where Is My Library?**), so updating or uninstalling does not remove it. To bring in a library from an earlier version, click **Manage Library**, then **Import**, and choose your old `my_ms_library.db`.
-* **Internet use:** when it opens, MSMatchView asks GitHub whether there is a newer version. PubChem searches send the mass you search for. Your spectra and library stay on your computer.
+* **Internet use:** when it opens, MSMatchView asks GitHub whether there is a newer version. Online searches send the mass you search for to PubChem or LIPID MAPS. **Get Databases** downloads from LIPID MAPS and EMBL-EBI. Your spectra and library stay on your computer.
 
 ---
 
@@ -40,7 +40,23 @@ It bridges the gap between raw `m/z` data and chemical identification, offering 
 
 *Recorded with a simulated spectrum. Try it yourself with the [worked example](#worked-example).*
 
-## 🆕 What's new in v1.3.2
+## 🆕 What's new in v1.4
+
+**New**
+
+* **Get Databases.** Add LIPID MAPS (about 50,000 lipids), ChEBI (40,000 checked small molecules), drugs from ChEMBL (11,000) or a built-in fingermark list (350) with one click. Searching them needs no internet.
+* **Choose which lists to search** in **Annotate All Peaks**. A list that fits your sample gives fewer false matches.
+* **Chance matches.** After annotating, the software tells you how many peaks would match by chance, in total and for each adduct.
+* **LIPID MAPS online search.** Choose above the plot whether a click on a peak searches PubChem, LIPID MAPS or your own library.
+* **Ions with a fixed charge**, such as choline, are found at their own m/z. Write the formula as `C5H14NO+`.
+
+**Fixed**
+
+* **PubChem results are in a more useful order.** They were sorted by mass error, which cannot separate compounds of the same formula, so caffeine came 84th for its own peak. They are now sorted by number of papers, and 20 are shown instead of 5.
+* PubChem results no longer include salts, labelled compounds, or ions that cannot form the chosen adduct.
+* **A click on a peak now warns about a shared mass shift**, as Annotate All Peaks already did. Without recalibration, the example spectrum gives wrong compounds.
+
+## What was new in v1.3.2
 
 **New**
 
@@ -80,7 +96,8 @@ Matching and calculations have not changed.
 
 | Version | File | Changes |
 | --- | --- | --- |
-| v1.3.2 | `msmatchview.py` | Windows download, update message, example in the Help menu, and import of another library |
+| v1.4 | `msmatchview.py` | Database downloads, choice of lists, chance matches, LIPID MAPS online search, ions with a fixed charge, and better PubChem ranking |
+| v1.3.2 | [`older_versions/v1.3.2`](older_versions/v1.3.2) | Windows download, update message, example in the Help menu, and import of another library |
 | v1.3.1 | [`older_versions/v1.3.1`](older_versions/v1.3.1) | Renamed from MALDI PeakHunter to MSMatchView |
 | v1.3 | [`older_versions/v1.3`](older_versions/v1.3) | Recalibration, Mass Error Calculator, settings by ionisation method, matrix ion flags, and the fixes listed above |
 | v1.2 | [`older_versions/v1.2`](older_versions/v1.2) | Annotate All Peaks, negative mode, isotope check, library manager with CSV, TSV and SDF import. PubChem errors are no longer shown as "No matches found" |
@@ -100,14 +117,27 @@ Keep the `msmatchview_*.py` files in the same folder. On Linux you may also need
 
 **Annotate a peak list**
 
-1. Click **Manage Library**, then **Import**, and choose a compound list.
+1. Choose **File > Get Databases** and add the lists that fit your samples, or import your own in **Manage Library**.
 2. Paste a peak list as `m/z, intensity`, or click **Load Peak List**.
 3. Choose the ionisation method, and the matrix for MALDI.
-4. Set the tolerance, click **Annotate All Peaks**, and choose the ion mode and adducts.
+4. Set the tolerance, click **Annotate All Peaks**, and choose the ion mode, adducts and lists.
 
 Your library from v1.2 works as it is. From v1.0 or v1.1 it is upgraded when first opened, and a copy is kept as `my_ms_library_backup_before_v1.2.db`.
 
-**Search PubChem:** click **Generate Plot**, then click a peak.
+**Search one peak:** click **Generate Plot**, choose PubChem, LIPID MAPS online or My library above the plot, then click a peak. The search uses the adduct chosen on the left.
+
+### Databases
+
+**File > Get Databases** adds these to your library. You can update or remove each one, and your own compounds stay.
+
+| List | Suits | Licence |
+| --- | --- | --- |
+| Fingermark list | Fingermarks and skin: fatty acids, wax esters, glycerides, squalene, amino acids and common contaminants. Built in, from the classes in [this review](https://serval.unil.ch/resource/serval:BIB_23499A5D2E12.P001/REF) | Part of MSMatchView |
+| [LIPID MAPS](https://www.lipidmaps.org/databases/lmsd) | Lipids | CC BY 4.0 |
+| [ChEMBL](https://www.ebi.ac.uk/chembl/) | Approved drugs and drugs in clinical trials. Drugs of abuse and metabolites may be missing | CC BY-SA 3.0 |
+| [ChEBI](https://www.ebi.ac.uk/chebi/) | Metabolites, drugs and other small molecules, checked by its curators | CC BY 4.0 |
+
+Please cite the databases you use. Their release or date is shown in the window.
 
 ### Recalibrating a spectrum
 
@@ -134,7 +164,7 @@ The `examples` folder holds a simulated fingermark peak list, made to read 22 to
 4. Click **Annotate All Peaks**, then **Annotate**. The software warns that known ions read about 41 ppm too low. Choose **Yes**.
 5. Click **Apply to Spectrum**, then annotate again.
 
-You should now get 11 matches, which are the 11 compounds put into the spectrum. Without the recalibration there are none at 5 ppm. Your library may add further matches if it already holds other compounds.
+You should now get 11 matches, which are the 11 compounds put into the spectrum. Without the recalibration there are none at 5 ppm. If your library holds other lists, choose only `example_compounds`, or you get further matches.
 
 ### Mass Error Calculator
 
@@ -142,7 +172,7 @@ Write one ion a line as `name, formula, adduct, measured m/z, reference m/z`. Th
 
 ### Compound lists you can import
 
-* **LIPID MAPS:** download the SDF from [LIPID MAPS](https://www.lipidmaps.org/databases/lmsd/download) (CC BY 4.0) and import the zip as it is.
+* **LIPID MAPS without internet on your computer:** bring the SDF zip from [LIPID MAPS](https://www.lipidmaps.org/databases/lmsd/download) and import it as it is.
 * **Your own CSV or TSV:** the first row names the columns. `name` is required, with a `formula`, `mass` or `precursor_mz`. `class`, `adduct`, `id` and `short name` are optional.
 
 The full LIPID MAPS file of November 2026 gives 50,046 compounds. Its 605 entries without a formula or mass are skipped. Labelled atoms can be written as `[13C]`.
@@ -151,6 +181,8 @@ Records that cannot be read are skipped and counted, and compounds already in th
 
 ### Reading the results
 
+* **Chance matches** are counted by moving all peaks by ten small masses, where they no longer fit their true formulas, and matching again. In the worked example, 29 peaks match the fingermark list and about 2 would by chance, so most matches are likely to have the right formula. If the two numbers are close, use a smaller list, fewer adducts or a tighter tolerance.
+* **Papers** is the number of publications that PubChem links to a compound. A well-known compound is more likely, but your sample may hold a rare one.
 * **Isotopes (%)** is the agreement with the expected pattern. A missing isotope peak counts fully against a formula, and one that is too strong counts half, because another compound may overlap it. It is empty when the peaks are too weak to judge. Turn it off for deisotoped lists.
 * **Score** runs from 0 to 100 and orders the candidates by mass error and isotopes. It is not a probability.
 * **Other adducts** lists further adducts of the same formula found in the spectrum, which supports the match.
@@ -160,6 +192,14 @@ Mass and isotopes suggest a formula. They do not identify a compound, so confirm
 ---
 
 ## 📸 Screenshots
+
+**Annotate All Peaks with the fingermark list and the chance estimate, on simulated data (v1.4)**
+
+![Matches and chance matches](docs/chance_matches.png)
+
+**Get Databases (v1.4)**
+
+![Get Databases](docs/get_databases.png)
 
 **Annotate All Peaks, on simulated data (v1.2)**
 

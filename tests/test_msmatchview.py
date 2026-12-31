@@ -2,6 +2,7 @@
 
 Needs a display (on a headless Linux machine, use `xvfb-run`).
 """
+import gc
 import sys
 import time
 import tkinter as tk
@@ -49,6 +50,9 @@ class FakePubChem:
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
+    # Clear away the last test's window here. If a background thread of this test did it, Tk would make it wait
+    # a second for each widget variable, and the test would time out.
+    gc.collect()
     monkeypatch.chdir(tmp_path)
     errors = []
     monkeypatch.setattr(mp.messagebox, "showerror", lambda *args, **kwargs: errors.append(args))
@@ -265,3 +269,81 @@ def test_mass_error_window(app, tmp_path, monkeypatch):
     monkeypatch.setattr(mp.filedialog, "asksaveasfilename", lambda **kwargs: str(path))
     window.save()
     assert len(path.read_text(encoding="utf-8-sig").splitlines()) == 3
+
+
+def test_pubchem_puts_well_known_compounds_first_and_skips_salts_and_ions(app):
+    mass = monoisotopic_mass("C8H10N4O2")
+
+    class Session:
+        def get(self, url, timeout):
+            if "/range/" in url:
+                return FakeResponse({"IdentifierList": {"CID": [1, 2, 3, 4, 5]}})
+            entry = {"MolecularFormula": "C8H10N4O2", "MonoisotopicMass": str(mass + 0.0003), "LiteratureCount": 9000}
+            return FakeResponse({"PropertyTable": {"Properties": [
+                {**entry, "CID": 1, "Title": "Rare", "LiteratureCount": 0, "MonoisotopicMass": str(mass)},
+                {**entry, "CID": 2, "Title": "Salt", "CovalentUnitCount": 2},
+                {**entry, "CID": 3, "Title": "Labelled", "IsotopeAtomCount": 3},
+                {**entry, "CID": 4, "Title": "Ion", "Charge": 1},
+                {**entry, "CID": 5, "Title": "Caffeine", "LiteratureCount": 8000}]}})
+
+    app.session = Session()
+    names = {}
+    for adduct in ("[M+H]+", "[M]+"):
+        app.search_pubchem(ADDUCTS[adduct].mz(mass), ADDUCTS[adduct], Tolerance(5, "ppm"), [], None, app.latest_search_id)
+        app.root.update()
+        names[adduct] = [row[2] for row in rows(app)]
+    assert names == {"[M+H]+": ["Caffeine", "Rare"], "[M]+": ["Ion", "Caffeine", "Rare"]}
+    assert app.result_rows[1]["papers"] == "8,000"
+
+
+def test_click_search_offers_recalibration_then_uses_the_chosen_place(app, monkeypatch):
+    app.load_example()
+    asked, searched = [], []
+    monkeypatch.setattr(mp.messagebox, "askyesno", lambda *args, **kwargs: asked.append(args) or False)
+    monkeypatch.setattr(app, "start_search_thread", searched.append)
+    monkeypatch.setattr(app, "start_lipid_search", lambda mz, tolerance: searched.append((mz, tolerance.value)))
+    app.search_peak(195.0804)
+    app.click_var.set(mp.LIPID_MAPS)
+    app.search_peak(195.0804)
+    assert len(asked) == 1 and "too low" in asked[0][1]
+    assert searched == [195.0804, (195.0804, 5)]
+    app.click_var.set(mp.MY_LIBRARY)
+    app.search_peak(max(zip(app.ints_array, app.mzs_array))[1])
+    app.root.update()
+    assert "0 local matches" in app.status_var.get()
+
+
+def test_databases_window(app, monkeypatch):
+    first = mp.DATABASES[0]
+    top = app.database_window()
+    def add(source):
+        app.root.after(0, top.add_buttons[source].invoke)
+        top.status.set("")
+        wait_for(app, lambda: top.status.get().endswith(".") and not app.importing)
+    add(first.source)
+    assert "350 compounds" in top.states[first.source].get()
+    assert top.add_buttons[first.source]["text"] == "Update"
+    add(first.source)
+    assert "0 compounds added, 350 already there" in top.status.get()
+
+    # A failed or cancelled download adds nothing
+    app.session = type("Session", (), {"get": lambda self, *args, **kwargs: FakeResponse({}, 503)})()
+    add("ChEBI")
+    app.root.update()
+    assert "HTTP 503" in app.errors.pop()[1]
+
+    monkeypatch.setattr(mp.messagebox, "askyesno", lambda *args, **kwargs: True)
+    top.remove_buttons[first.source].invoke()
+    assert app.library.count() == 0 and not app.library.versions()
+
+
+def test_annotate_only_the_chosen_sources_with_a_chance_estimate(app):
+    app.library.add_records([{"name": "Caffeine", "formula": "C8H10N4O2"}], "A")
+    app.library.add_records([{"name": "Nicotine", "formula": "C10H14N2"}], "B")
+    set_spectrum(app, "195.0877, 100\n163.1230, 90")
+    app.tolerance_var.set(5)
+    app.tol_unit.set("ppm")
+    app.start_annotation([ADDUCTS["[M+H]+"]], use_isotopes=False, sources=["B"])
+    wait_for(app, lambda: rows(app))
+    assert [row[2] for row in rows(app)] == ["Nicotine"]
+    assert app.chance_var.get() == "1 of 2 peaks match. About 0 would match by chance."
